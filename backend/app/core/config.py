@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     version: str = "0.1.0"
     public_base_url: str = "http://localhost:8000"
     metrics_token: str = ""
+    # Passphrase used to encrypt secrets inside JSON backups (BACKUP_PASSPHRASE).
+    backup_passphrase: str = ""
     data_dir: str = "/data"
     artifacts_dir: str = ""
     static_dir: str = ""

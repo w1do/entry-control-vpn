@@ -15,6 +15,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api import agent as agent_api
 from app.api import auth as auth_api
+from app.api import backup as backup_api
 from app.api import clients as clients_api
 from app.api import events as events_api
 from app.api import exits as exits_api
@@ -172,6 +173,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(sites_api.router)
     app.include_router(routing_api.router)
     app.include_router(clients_api.router)
+    app.include_router(backup_api.router)
     app.include_router(events_api.router)
     app.include_router(incidents_api.router)
     app.include_router(metrics_api.router)

@@ -466,3 +466,24 @@ export interface ClientConnection {
   variants: ConnectionVariant[];
   smart: { subscription_url: string };
 }
+
+
+export interface BackupInfo {
+  configured: boolean;
+  min_length: number;
+}
+
+export interface BackupSummary {
+  restored_at: string;
+  backup_created_at?: string | null;
+  backup_app_version?: string | null;
+  counts: {
+    users: number;
+    servers: number;
+    exits: number;
+    site_rules: number;
+    clients: number;
+  };
+  routing_applied: boolean;
+  relogin_required: boolean;
+}

@@ -3,13 +3,16 @@ import {
   AlertTriangle,
   CheckCircle2,
   KeyRound,
+  Download,
   Loader2,
   RefreshCw,
+  Save,
+  Upload,
   ScrollText,
   ServerCog,
   ShieldCheck,
 } from "lucide-react";
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { QueryState } from "@/components/common/query-state";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -52,6 +55,7 @@ import { useToast } from "@/lib/toast";
 import {
   cn,
   diffLines,
+  downloadFile,
   formatDateTime,
   formatDateTimeSeconds,
   jsonPretty,
@@ -581,6 +585,151 @@ function AuditTab() {
   );
 }
 
+
+function BackupCard() {
+  const { success, error: toastError } = useToast();
+  const info = useQuery({ queryKey: ["backup", "info"], queryFn: api.backup.info });
+  const [restorePayload, setRestorePayload] = useState<Record<string, unknown> | null>(null);
+  const [restoreName, setRestoreName] = useState("");
+
+  const exportMutation = useMutation({
+    mutationFn: () => api.backup.export(),
+    onSuccess: (payload) => {
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      downloadFile(
+        "vpn-panel-backup-" + stamp + ".json",
+        JSON.stringify(payload, null, 2),
+        "application/json;charset=utf-8",
+      );
+      success("Backup скачан", "Файл содержит настройки и зашифрованные секреты");
+    },
+    onError: (mutationError) => toastError("Не удалось создать backup", errorMessage(mutationError)),
+  });
+
+  const importMutation = useMutation({
+    mutationFn: () => api.backup.import(restorePayload ?? {}),
+    onSuccess: (result) => {
+      setRestorePayload(null);
+      setRestoreName("");
+      success(
+        "Backup восстановлен",
+        "Серверов: " + result.counts.servers + ", клиентов: " + result.counts.clients +
+          ", выходов: " + result.counts.exits + ". Войдите заново.",
+      );
+      window.setTimeout(() => window.location.reload(), 1500);
+    },
+    onError: (mutationError) => toastError("Не удалось восстановить backup", errorMessage(mutationError)),
+  });
+
+  function handleFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result)) as Record<string, unknown>;
+        if (parsed.kind !== "vpn-panel-backup") {
+          toastError("Это не backup панели", "Ожидается JSON, созданный кнопкой «Скачать backup»");
+          return;
+        }
+        setRestorePayload(parsed);
+        setRestoreName(file.name);
+      } catch {
+        toastError("Не удалось прочитать JSON", "Файл повреждён или выбран не тот файл");
+      }
+    };
+    reader.readAsText(file);
+  }
+
+  const configured = info.data?.configured ?? false;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Save className="size-4 text-muted-foreground" />
+          Резервная копия
+        </CardTitle>
+        <CardDescription>
+          Один JSON-файл со всеми настройками: серверы, выходы, сайты, клиенты, REALITY/SSH-секреты.
+          Секреты зашифрованы парольной фразой из BACKUP_PASSPHRASE.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {!configured ? (
+          <Alert variant="warning">
+            <AlertTriangle aria-hidden />
+            <div>
+              <AlertTitle>BACKUP_PASSPHRASE не задан</AlertTitle>
+              <AlertDescription>
+                Добавьте BACKUP_PASSPHRASE (минимум 8 символов) в окружение панели и перезапустите её.
+              </AlertDescription>
+            </div>
+          </Alert>
+        ) : null}
+
+        <div className="flex flex-wrap gap-2">
+          <Button
+            onClick={() => exportMutation.mutate()}
+            disabled={!configured || exportMutation.isPending}
+          >
+            {exportMutation.isPending ? <Loader2 className="animate-spin" /> : <Download />}
+            Скачать backup
+          </Button>
+          <Button variant="outline" asChild disabled={!configured || importMutation.isPending}>
+            <label className="cursor-pointer">
+              {importMutation.isPending ? <Loader2 className="animate-spin" /> : <Upload />}
+              Восстановить из backup
+              <input type="file" accept="application/json,.json" className="hidden" onChange={handleFile} />
+            </label>
+          </Button>
+        </div>
+
+        <p className="text-xs text-muted-foreground">
+          Восстановление заменит текущие серверы, выходы, правила, клиентов и профиль маршрутизации.
+          Метрики и журнал аудита не входят в backup.
+        </p>
+
+        <Dialog open={restorePayload !== null} onOpenChange={(open) => { if (!open) setRestorePayload(null); }}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Восстановить из backup?</DialogTitle>
+              <DialogDescription>
+                Файл: {restoreName}. Текущие настройки будут заменены, сессия завершится — потребуется
+                повторный вход.
+              </DialogDescription>
+            </DialogHeader>
+            <Alert variant="destructive">
+              <AlertTriangle aria-hidden />
+              <div>
+                <AlertTitle>Действие необратимо</AlertTitle>
+                <AlertDescription>
+                  Серверные конфиги будут пересобраны и применены на узлы. Секреты расшифруются
+                  BACKUP_PASSPHRASE текущей панели.
+                </AlertDescription>
+              </div>
+            </Alert>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRestorePayload(null)}>
+                Отмена
+              </Button>
+              <Button
+                variant="destructive"
+                onClick={() => importMutation.mutate()}
+                disabled={importMutation.isPending}
+              >
+                {importMutation.isPending ? <Loader2 className="animate-spin" /> : null}
+                Восстановить
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      </CardContent>
+    </Card>
+  );
+}
+
 export function SettingsPage() {
   const me = useQuery(meQuery);
 
@@ -608,6 +757,8 @@ export function SettingsPage() {
         <PasswordCard />
         <ServiceCard />
       </div>
+
+      <BackupCard />
 
       <Card>
         <CardHeader>

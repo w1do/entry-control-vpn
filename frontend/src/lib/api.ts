@@ -1,6 +1,8 @@
 import { ApiError } from "./api-error";
 import type {
   AuditEvent,
+  BackupInfo,
+  BackupSummary,
   Client,
   ClientConnection,
   ClientCreateRequest,
@@ -286,6 +288,12 @@ export const api = {
       (await apiRequest<RoutingRevision[]>("/routing/revisions")).map(normalizeRevision),
     revision: async (id: number) =>
       normalizeRevision(await apiRequest<RoutingRevision>(`/routing/revisions/${id}`)),
+  },
+  backup: {
+    info: () => apiRequest<BackupInfo>("/backup/info"),
+    export: () => apiRequest<Record<string, unknown>>("/backup/export"),
+    import: (payload: Record<string, unknown>) =>
+      apiRequest<BackupSummary>("/backup/import", { method: "POST", body: payload }),
   },
   clients: {
     list: () => apiRequest<Client[]>("/clients"),
