@@ -232,6 +232,11 @@ async def create_revision(db: AsyncSession, secret_box: Any) -> RoutingRevision:
         peers.append(
             EntryPeerSpec(entry_server_id=server.id, uuid=interconnect_uuid, email=f"entry-{server.id}")
         )
+        # Each entry authenticates to exits with ITS OWN interconnect UUID, so
+        # every entry gets its own routing spec (exit outbound uuid differs).
+        entry_spec = routing_spec(
+            profile, exits, rules, secrets, secret_box, entry_uuid=interconnect_uuid
+        )
         entry_input = EntryCompileInput(
             node=EntryNodeSpec(
                 server_id=server.id,
@@ -247,7 +252,7 @@ async def create_revision(db: AsyncSession, secret_box: Any) -> RoutingRevision:
                 ),
             ),
             clients=tuple(ClientSpec(uuid=client.uuid, email=client.email_tag) for client in clients),
-            routing=spec,
+            routing=entry_spec,
         )
         try:
             entry_configs[server.id] = compile_entry_config(entry_input)
