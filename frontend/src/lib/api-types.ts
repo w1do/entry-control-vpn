@@ -464,6 +464,7 @@ export interface ClientConnection {
   server_id: number;
   server_name: string;
   variants: ConnectionVariant[];
+  default_exits?: Array<{ id: number; label: string; region: string | null; health: string }>;
   smart: { subscription_url: string };
 }
 

@@ -14,7 +14,7 @@ from app.compiler.transports import variant_by_id
 from app.core.db import get_session
 from app.core.security import new_token, new_uuid
 from app.models.ops import MetricsBucket
-from app.models.routing import Client
+from app.models.routing import Client, Exit, RoutingProfile
 from app.models.servers import Server, ServerSecret
 from app.services.links import (
     build_connection_variants,
@@ -225,10 +225,20 @@ async def client_connection(
     client = await _client_or_404(db, client_id)
     server, secret = await _entry_server(db, server_id)
     base = request.app.state.settings.public_base_url.rstrip("/")
+    profile = await db.get(RoutingProfile, 1)
+    default_ids = list(profile.default_exit_ids) if profile else []
+    default_exits: list[dict] = []
+    if default_ids:
+        rows = (await db.scalars(select(Exit).where(Exit.id.in_(default_ids)).order_by(Exit.id))).all()
+        default_exits = [
+            {"id": row.id, "label": row.label, "region": row.region, "health": row.health}
+            for row in rows
+        ]
     return {
         "server_id": server.id,
         "server_name": server.name,
         "variants": build_connection_variants(server, secret, client),
+        "default_exits": default_exits,
         "smart": {"subscription_url": f"{base}/sub/{client.sub_token}"},
     }
 

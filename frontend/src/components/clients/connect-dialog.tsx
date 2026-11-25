@@ -126,6 +126,19 @@ export function ConnectDialog({ client, onOpenChange }: ConnectDialogProps) {
               ) : null}
             </div>
 
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm">
+              <span className="text-muted-foreground">Выход трафика:</span>
+              {(connection.data?.default_exits ?? []).length > 0 ? (
+                (connection.data?.default_exits ?? []).map((exit) => (
+                  <Badge key={exit.id} variant="muted">
+                    {exit.label} · {regionLabel(exit.region)} · {exit.health}
+                  </Badge>
+                ))
+              ) : (
+                <span className="text-muted-foreground">не настроен</span>
+              )}
+            </div>
+
             <Tabs value={tab} onValueChange={(value) => setTab(value as "profiles" | "smart")}>
               <TabsList className="grid w-full grid-cols-2">
                 <TabsTrigger value="profiles">QR по протоколам</TabsTrigger>
