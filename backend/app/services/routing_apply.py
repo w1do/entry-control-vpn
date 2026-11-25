@@ -59,14 +59,22 @@ def all_secrets(rows: list[ServerSecret]) -> dict[int, ServerSecret]:
     return {row.server_id: row for row in rows}
 
 
-def exit_specs(db_exits: list[Exit], secrets: dict[int, ServerSecret], box: Any) -> tuple[ExitSpec, ...]:
+def exit_specs(
+    db_exits: list[Exit],
+    secrets: dict[int, ServerSecret],
+    box: Any,
+    entry_uuid: str | None = None,
+) -> tuple[ExitSpec, ...]:
     specs: list[ExitSpec] = []
     for exit_row in db_exits:
         if exit_row.kind == "node":
             secret = secrets.get(exit_row.server_id or -1)
             if secret is None or not secret.reality_public_key:
                 continue
-            interconnect_uuid = box.decrypt(secret.interconnect_uuid_enc) if secret.interconnect_uuid_enc else ""
+            own_uuid = box.decrypt(secret.interconnect_uuid_enc) if secret.interconnect_uuid_enc else ""
+            # Entry authenticates to the exit with ITS OWN interconnect UUID;
+            # the exit accepts that UUID as an entry peer.
+            interconnect_uuid = entry_uuid or own_uuid
             outbound = ExitOutboundSpec(
                 kind="vless_reality",
                 host=exit_row.endpoint_host,
@@ -127,9 +135,10 @@ def routing_spec(
     rules: list[SiteRule],
     secrets: dict[int, ServerSecret],
     box: Any,
+    entry_uuid: str | None = None,
 ) -> RoutingSpec:
     return RoutingSpec(
-        exits=exit_specs(exits, secrets, box),
+        exits=exit_specs(exits, secrets, box, entry_uuid=entry_uuid),
         default_exit_ids=tuple(profile.default_exit_ids),
         site_rules=site_specs(rules),
         enabled=profile.enabled,
@@ -188,14 +197,19 @@ async def create_revision(db: AsyncSession, secret_box: Any) -> RoutingRevision:
     exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
     rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all())
     secrets = all_secrets(list((await db.scalars(select(ServerSecret))).all()))
-    spec = routing_spec(profile, exits, rules, secrets, secret_box)
+    servers = list((await db.scalars(select(Server).order_by(Server.id))).all())
+    entry_servers = [server for server in servers if server.is_entry]
+    exit_servers = [server for server in servers if server.is_exit]
+    primary_entry_uuid: str | None = None
+    if entry_servers:
+        entry_secret = secrets.get(entry_servers[0].id)
+        if entry_secret is not None and entry_secret.interconnect_uuid_enc:
+            primary_entry_uuid = secret_box.decrypt(entry_secret.interconnect_uuid_enc)
+    spec = routing_spec(profile, exits, rules, secrets, secret_box, entry_uuid=primary_entry_uuid)
     issues = profile_issues(spec)
     if issues:
         raise RoutingNotReady(issues)
 
-    servers = list((await db.scalars(select(Server).order_by(Server.id))).all())
-    entry_servers = [server for server in servers if server.is_entry]
-    exit_servers = [server for server in servers if server.is_exit]
     clients = list((await db.scalars(select(Client).where(Client.enabled.is_(True)).order_by(Client.id))).all())
     if not entry_servers:
         raise RoutingNotReady(
