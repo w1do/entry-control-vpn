@@ -22,4 +22,6 @@ artifacts/
 
 *.db-shm
 *.db-wal
+*.db.bak-*
 backend/demo.db*
+.idea/
