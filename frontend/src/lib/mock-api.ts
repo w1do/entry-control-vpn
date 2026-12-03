@@ -18,6 +18,7 @@ import type {
   RoutingRevision,
   Server,
   ServerRole,
+  SettingsGroup,
   SitePreset,
   SiteRule,
   TrafficPoint,
@@ -46,6 +47,7 @@ interface MockState {
   profile: RoutingProfile;
   revisions: RoutingRevision[];
   clients: Client[];
+  groups: SettingsGroup[];
   incidents: Incident[];
   events: AuditEvent[];
   jobs: Map<string, MockJobState>;
@@ -53,6 +55,7 @@ interface MockState {
   nextExitId: number;
   nextSiteId: number;
   nextClientId: number;
+  nextGroupId: number;
   nextRevisionId: number;
   nextJobId: number;
   nextIncidentId: number;
@@ -482,6 +485,7 @@ function createState(): MockState {
     profile: seedProfile(),
     revisions: seedRevisions(),
     clients: seedClients(),
+    groups: [],
     incidents: seedIncidents(),
     events: seedEvents(),
     jobs: new Map(),
@@ -489,6 +493,7 @@ function createState(): MockState {
     nextExitId: 4,
     nextSiteId: 5,
     nextClientId: 4,
+    nextGroupId: 1,
     nextRevisionId: 4,
     nextJobId: 1,
     nextIncidentId: 4,
@@ -1280,6 +1285,40 @@ export async function mockRequest<T>(path: string, options: RequestOptions = {})
           .join(", ")}; при недоступности — block (fail-closed)`,
       } as T;
     }
+    const checkClientId = body.client_id ? Number(body.client_id) : null;
+    const checkClient = checkClientId
+      ? stateNow.clients.find((client) => client.id === checkClientId)
+      : null;
+    const checkGroup =
+      checkClient?.group_id
+        ? stateNow.groups.find((group) => group.id === checkClient.group_id)
+        : null;
+    if (checkGroup?.enabled) {
+      if (checkGroup.exit_ids.length > 0) {
+        return {
+          kind: "group",
+          rule_id: null,
+          exit_ids: checkGroup.exit_ids,
+          compiled_rule: {
+            type: "field",
+            user: [checkClient?.email_tag ?? ""],
+            balancerTag: `bal-group-${checkGroup.id}`,
+          },
+          explanation: `Клиент ${checkClient?.name ?? ""} входит в группу «${checkGroup.name}»: маршрут через выходы группы`,
+          client_id: checkClient?.id ?? null,
+          client_name: checkClient?.name ?? null,
+        } as T;
+      }
+      return {
+        kind: "block",
+        rule_id: null,
+        exit_ids: [],
+        compiled_rule: { type: "field", user: [checkClient?.email_tag ?? ""], outboundTag: "block" },
+        explanation: `Группа «${checkGroup.name}» без доступных выходов: блокировка (fail-closed)`,
+        client_id: checkClient?.id ?? null,
+        client_name: checkClient?.name ?? null,
+      } as T;
+    }
     if (stateNow.profile.enabled && stateNow.profile.default_exit_ids.length > 0) {
       return {
         kind: "default",
@@ -1304,9 +1343,138 @@ export async function mockRequest<T>(path: string, options: RequestOptions = {})
     return revision as T;
   }
 
+  const decorateGroup = (group: SettingsGroup): SettingsGroup => {
+    const exits = stateNow.exits
+      .filter((exit) => group.exit_ids.includes(exit.id))
+      .map((exit) => ({
+        id: exit.id,
+        label: exit.label,
+        region: exit.region,
+        kind: exit.kind,
+        enabled: exit.enabled,
+        health: exit.health,
+      }));
+    return {
+      ...group,
+      exits,
+      servers: stateNow.servers
+        .filter((server) => group.server_ids.includes(server.id))
+        .map((server) => ({
+          id: server.id,
+          name: server.name,
+          host: server.host,
+          roles: server.roles,
+          region: server.region,
+          status: server.status,
+        })),
+      clients: stateNow.clients
+        .filter((client) => client.group_id === group.id)
+        .map((client) => ({
+          id: client.id,
+          name: client.name,
+          email_tag: client.email_tag,
+          enabled: client.enabled,
+        })),
+    };
+  };
+
+  const decorateClient = (client: Client) => {
+    const group = client.group_id
+      ? stateNow.groups.find((candidate) => candidate.id === client.group_id)
+      : null;
+    return {
+      ...client,
+      group_name: group?.name ?? null,
+      group_color: group?.color ?? null,
+      group_tags: group?.tags ?? [],
+      group_entry_server_id: group?.entry_server_id ?? null,
+    };
+  };
+
+  if (path === "/groups" && method === "GET") {
+    return stateNow.groups.map(decorateGroup) as T;
+  }
+  if (path === "/groups" && method === "POST") {
+    const name = String(body.name ?? "").trim();
+    if (!name) throw new ApiError("Укажите название группы", 400, "invalid_name");
+    if (stateNow.groups.some((group) => group.name === name)) {
+      throw new ApiError("Группа с таким названием уже существует", 422, "name_taken");
+    }
+    const id = stateNow.nextGroupId++;
+    const entryId = (body.entry_server_id as number | null | undefined) ?? null;
+    const entryServer = entryId
+      ? stateNow.servers.find((server) => server.id === entryId)
+      : null;
+    const group: SettingsGroup = {
+      id,
+      name,
+      description: (body.description as string | null | undefined) ?? null,
+      color: String(body.color ?? "#6366f1"),
+      tags: Array.isArray(body.tags) ? (body.tags as string[]) : [],
+      server_ids: Array.isArray(body.server_ids) ? (body.server_ids as number[]) : [],
+      servers: [],
+      entry_server_id: entryId,
+      entry_server_name: entryServer?.name ?? null,
+      entry_server_region: entryServer?.region ?? null,
+      exit_ids: Array.isArray(body.exit_ids) ? (body.exit_ids as number[]) : [],
+      exits: [],
+      clients: [],
+      enabled: body.enabled !== false,
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    };
+    stateNow.groups.push(group);
+    const clientIds = Array.isArray(body.client_ids) ? (body.client_ids as number[]) : [];
+    for (const client of stateNow.clients) {
+      if (clientIds.includes(client.id)) client.group_id = id;
+    }
+    return decorateGroup(group) as T;
+  }
+  if ((match = /^\/groups\/(\d+)$/.exec(path))) {
+    const groupId = Number(match[1]);
+    const group = stateNow.groups.find((candidate) => candidate.id === groupId);
+    if (!group) notFound("Группа");
+    if (method === "GET") return decorateGroup(group) as T;
+    if (method === "PATCH") {
+      if (typeof body.name === "string" && body.name.trim()) group.name = body.name.trim();
+      if (body.description !== undefined) {
+        group.description = (body.description as string | null) ?? null;
+      }
+      if (typeof body.color === "string") group.color = body.color;
+      if (Array.isArray(body.tags)) group.tags = body.tags as string[];
+      if (Array.isArray(body.server_ids)) group.server_ids = body.server_ids as number[];
+      if (body.entry_server_id !== undefined) {
+        group.entry_server_id = (body.entry_server_id as number | null) ?? null;
+        const entryServer = group.entry_server_id
+          ? stateNow.servers.find((server) => server.id === group.entry_server_id)
+          : null;
+        group.entry_server_name = entryServer?.name ?? null;
+        group.entry_server_region = entryServer?.region ?? null;
+      }
+      if (Array.isArray(body.exit_ids)) group.exit_ids = body.exit_ids as number[];
+      if (body.enabled !== undefined) group.enabled = Boolean(body.enabled);
+      if (Array.isArray(body.client_ids)) {
+        const clientIds = body.client_ids as number[];
+        for (const client of stateNow.clients) {
+          if (clientIds.includes(client.id)) client.group_id = groupId;
+          else if (client.group_id === groupId) client.group_id = null;
+        }
+      }
+      group.updated_at = nowIso();
+      return decorateGroup(group) as T;
+    }
+    if (method === "DELETE") {
+      for (const client of stateNow.clients) {
+        if (client.group_id === groupId) client.group_id = null;
+      }
+      stateNow.groups = stateNow.groups.filter((candidate) => candidate.id !== groupId);
+      return undefined as T;
+    }
+  }
+
   if (path === "/clients" && method === "GET") {
     return stateNow.clients.map((client) => ({
-      ...client,
+      ...decorateClient(client),
       traffic_bytes: normalizeMockTraffic(client.traffic_24h),
     })) as T;
   }
@@ -1324,6 +1492,7 @@ export async function mockRequest<T>(path: string, options: RequestOptions = {})
       email_tag: `client-${id}@vpn`,
       enabled: Boolean(body.enabled ?? true),
       traffic_limit_bytes: (body.traffic_limit_bytes as number | null | undefined) ?? null,
+      group_id: (body.group_id as number | null | undefined) ?? null,
       sub_token: `sub_${Math.random().toString(16).slice(2, 18)}`,
       created_at: nowIso(),
       last_seen_at: null,
@@ -1338,7 +1507,7 @@ export async function mockRequest<T>(path: string, options: RequestOptions = {})
   }
   if ((match = /^\/clients\/(\d+)$/.exec(path))) {
     const clientId = Number(match[1]);
-    if (method === "GET") return getClient(clientId) as T;
+    if (method === "GET") return decorateClient(getClient(clientId)) as T;
     if (method === "PATCH") {
       const client = getClient(clientId);
       if (typeof body.name === "string" && body.name.trim()) client.name = body.name.trim();
@@ -1349,6 +1518,9 @@ export async function mockRequest<T>(path: string, options: RequestOptions = {})
       }
       if (body.traffic_limit_bytes !== undefined) {
         client.traffic_limit_bytes = body.traffic_limit_bytes as number | null;
+      }
+      if (body.group_id !== undefined) {
+        client.group_id = (body.group_id as number | null) ?? null;
       }
       return client as T;
     }

@@ -28,9 +28,13 @@ import type {
   RoutingProfileUpdate,
   RoutingRevision,
   Server,
+  SettingsGroup,
+  SettingsGroupCreateRequest,
+  SettingsGroupUpdateRequest,
   ServerAction,
   ServerCreateRequest,
   ServerCreateResponse,
+  ServerUpdateRequest,
   SitePreset,
   SiteRule,
   SiteRuleCreateRequest,
@@ -248,6 +252,8 @@ export const api = {
       apiRequest<ServerCreateResponse>("/servers", { method: "POST", body: payload }),
     action: (id: number, action: ServerAction) =>
       apiRequest<JobCreatedResponse>(`/servers/${id}/actions`, { method: "POST", body: { action } }),
+    update: (id: number, payload: ServerUpdateRequest) =>
+      apiRequest<Server>(`/servers/${id}`, { method: "PATCH", body: payload }),
     /** force=true удаляет запись без SSH-очистки (backend: {confirm_name, force}). */
     remove: (id: number, confirmName: string, force = false) =>
       apiRequest<DeleteServerResponse>(`/servers/${id}`, {
@@ -264,7 +270,10 @@ export const api = {
     check: (id: number) => apiRequest<ExitCheckResponse>(`/exits/${id}/check`, { method: "POST" }),
   },
   sites: {
-    list: () => apiRequest<SiteRule[]>("/sites"),
+    list: (groupId?: number) =>
+      apiRequest<SiteRule[]>("/sites", {
+        query: groupId ? { group_id: groupId } : undefined,
+      }),
     create: (payload: SiteRuleCreateRequest) => apiRequest<SiteRule>("/sites", { method: "POST", body: payload }),
     update: (id: number, payload: SiteRuleUpdateRequest) =>
       apiRequest<SiteRule>(`/sites/${id}`, { method: "PATCH", body: payload }),
@@ -282,12 +291,24 @@ export const api = {
     saveProfile: (payload: RoutingProfileUpdate) =>
       apiRequest<RoutingProfile>("/routing/profile", { method: "PUT", body: payload }),
     apply: () => apiRequest<RoutingApplyResponse>("/routing/apply", { method: "POST" }),
-    check: (domain: string) =>
-      apiRequest<RouteCheckResult>("/routing/check", { method: "POST", body: { domain } }),
+    check: (domain: string, clientId?: number) =>
+      apiRequest<RouteCheckResult>("/routing/check", {
+        method: "POST",
+        body: { domain, ...(clientId ? { client_id: clientId } : {}) },
+      }),
     revisions: async () =>
       (await apiRequest<RoutingRevision[]>("/routing/revisions")).map(normalizeRevision),
     revision: async (id: number) =>
       normalizeRevision(await apiRequest<RoutingRevision>(`/routing/revisions/${id}`)),
+  },
+  groups: {
+    list: () => apiRequest<SettingsGroup[]>("/groups"),
+    get: (id: number) => apiRequest<SettingsGroup>(`/groups/${id}`),
+    create: (payload: SettingsGroupCreateRequest) =>
+      apiRequest<SettingsGroup>("/groups", { method: "POST", body: payload }),
+    update: (id: number, payload: SettingsGroupUpdateRequest) =>
+      apiRequest<SettingsGroup>(`/groups/${id}`, { method: "PATCH", body: payload }),
+    remove: (id: number) => apiRequest<void>(`/groups/${id}`, { method: "DELETE" }),
   },
   backup: {
     info: () => apiRequest<BackupInfo>("/backup/info"),

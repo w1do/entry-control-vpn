@@ -28,6 +28,7 @@ from app.compiler import (
     ExitNodeSpec,
     ExitOutboundSpec,
     ExitSpec,
+    GroupRouteSpec,
     RealityInboundSpec,
     RoutingSpec,
     SiteRuleSpec,
@@ -37,7 +38,14 @@ from app.compiler import (
     validate_routing,
 )
 from app.core.timeutils import utcnow
-from app.models.routing import Client, Exit, RoutingProfile, RoutingRevision, SiteRule
+from app.models.routing import (
+    Client,
+    Exit,
+    RoutingProfile,
+    RoutingRevision,
+    SettingsGroup,
+    SiteRule,
+)
 from app.models.servers import Server, ServerConfig, ServerSecret
 
 INTERCONNECT_PORT = 18443
@@ -122,10 +130,31 @@ def site_specs(rules: list[SiteRule]) -> tuple[SiteRuleSpec, ...]:
             match_type=rule.match_type,
             values=tuple(rule.values_json or ()),
             allowed_exit_ids=tuple(rule.allowed_exit_ids),
+            group_id=rule.group_id,
             enabled=rule.enabled,
             position=rule.position,
         )
         for rule in rules
+    )
+
+
+def group_specs(
+    groups: list[SettingsGroup], clients: list[Client]
+) -> tuple[GroupRouteSpec, ...]:
+    """Build per-client routing units from settings groups and their members."""
+    members: dict[int, list[str]] = {}
+    for client in clients:
+        if client.group_id is not None:
+            members.setdefault(int(client.group_id), []).append(client.email_tag)
+    return tuple(
+        GroupRouteSpec(
+            id=group.id,
+            name=group.name,
+            emails=tuple(members.get(group.id, [])),
+            exit_ids=tuple(group.exit_ids),
+            enabled=group.enabled,
+        )
+        for group in groups
     )
 
 
@@ -136,11 +165,14 @@ def routing_spec(
     secrets: dict[int, ServerSecret],
     box: Any,
     entry_uuid: str | None = None,
+    groups: list[SettingsGroup] | None = None,
+    clients: list[Client] | None = None,
 ) -> RoutingSpec:
     return RoutingSpec(
         exits=exit_specs(exits, secrets, box, entry_uuid=entry_uuid),
         default_exit_ids=tuple(profile.default_exit_ids),
         site_rules=site_specs(rules),
+        group_routes=group_specs(groups or [], clients or []),
         enabled=profile.enabled,
     )
 
@@ -196,6 +228,8 @@ async def create_revision(db: AsyncSession, secret_box: Any) -> RoutingRevision:
     profile = await load_profile(db)
     exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
     rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all())
+    clients = list((await db.scalars(select(Client).where(Client.enabled.is_(True)).order_by(Client.id))).all())
+    groups = list((await db.scalars(select(SettingsGroup).order_by(SettingsGroup.id))).all())
     secrets = all_secrets(list((await db.scalars(select(ServerSecret))).all()))
     servers = list((await db.scalars(select(Server).order_by(Server.id))).all())
     entry_servers = [server for server in servers if server.is_entry]
@@ -205,12 +239,14 @@ async def create_revision(db: AsyncSession, secret_box: Any) -> RoutingRevision:
         entry_secret = secrets.get(entry_servers[0].id)
         if entry_secret is not None and entry_secret.interconnect_uuid_enc:
             primary_entry_uuid = secret_box.decrypt(entry_secret.interconnect_uuid_enc)
-    spec = routing_spec(profile, exits, rules, secrets, secret_box, entry_uuid=primary_entry_uuid)
+    spec = routing_spec(
+        profile, exits, rules, secrets, secret_box,
+        entry_uuid=primary_entry_uuid, groups=groups, clients=clients,
+    )
     issues = profile_issues(spec)
     if issues:
         raise RoutingNotReady(issues)
 
-    clients = list((await db.scalars(select(Client).where(Client.enabled.is_(True)).order_by(Client.id))).all())
     if not entry_servers:
         raise RoutingNotReady(
             [{"code": "no_entry_servers", "message": "Нет ни одного entry-узла", "subject": None}]
@@ -235,7 +271,8 @@ async def create_revision(db: AsyncSession, secret_box: Any) -> RoutingRevision:
         # Each entry authenticates to exits with ITS OWN interconnect UUID, so
         # every entry gets its own routing spec (exit outbound uuid differs).
         entry_spec = routing_spec(
-            profile, exits, rules, secrets, secret_box, entry_uuid=interconnect_uuid
+            profile, exits, rules, secrets, secret_box,
+            entry_uuid=interconnect_uuid, groups=groups, clients=clients,
         )
         entry_input = EntryCompileInput(
             node=EntryNodeSpec(
@@ -251,7 +288,10 @@ async def create_revision(db: AsyncSession, secret_box: Any) -> RoutingRevision:
                     short_ids=tuple(secret.short_ids_json or ("",)),
                 ),
             ),
-            clients=tuple(ClientSpec(uuid=client.uuid, email=client.email_tag) for client in clients),
+            clients=tuple(
+                ClientSpec(uuid=client.uuid, email=client.email_tag)
+                for client in clients
+            ),
             routing=entry_spec,
         )
         try:
@@ -316,6 +356,7 @@ async def create_revision(db: AsyncSession, secret_box: Any) -> RoutingRevision:
         "enabled": profile.enabled,
         "default_exit_ids": list(profile.default_exit_ids),
         "site_rule_ids": [rule.id for rule in rules],
+        "group_ids": [group.id for group in groups],
         "client_ids": [client.id for client in clients],
     }
     revision.config_hashes_json = hashes

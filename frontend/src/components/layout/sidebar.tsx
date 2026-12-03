@@ -1,4 +1,5 @@
 import {
+  FolderTree,
   Gauge,
   Globe2,
   Server,
@@ -22,6 +23,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: "/dashboard", label: "Дашборд", icon: Gauge, match: (path) => path === "/dashboard" },
   { to: "/servers", label: "Серверы", icon: Server, match: (path) => path.startsWith("/servers") },
   { to: "/exits", label: "Выходы", icon: Waypoints, match: (path) => path.startsWith("/exits") },
+  { to: "/groups", label: "Группы", icon: FolderTree, match: (path) => path.startsWith("/groups") },
   { to: "/sites", label: "Сайты", icon: Globe2, match: (path) => path.startsWith("/sites") },
   { to: "/clients", label: "Клиенты", icon: Users, match: (path) => path.startsWith("/clients") },
   { to: "/settings", label: "Настройки", icon: Settings, match: (path) => path.startsWith("/settings") },

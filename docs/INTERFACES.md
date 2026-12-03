@@ -88,9 +88,11 @@ backend/
 - `exits`: id, kind(`node|external`), server_id FK nullable, label(slug unique), region, endpoint_host, endpoint_port,
   protocol(`vless_reality|http|socks5`), secret_enc nullable, expected_exit_ip, bandwidth_budget_bytes, used_bytes,
   enabled bool, health(`up|down|unknown`), last_check_at, last_delay_ms.
-- `clients`: id, name unique, uuid unique, email_tag unique, enabled bool, traffic_limit_bytes nullable, sub_token unique, created_at.
+- `clients`: id, name unique, uuid unique, email_tag unique, enabled bool, traffic_limit_bytes nullable, group_id FK nullable, sub_token unique, created_at.
+- `settings_groups`: id, name unique, description, color, tags_json, entry_server_id FK nullable, exit_ids_json (ordered),
+  enabled bool, created_at, updated_at. Папка клиента: entry → цепочка выходов; клиенты группы маршрутизируются по email.
 - `site_rules`: id, name, match_type(`domain|wildcard|regexp|geosite`), values_json, allowed_exit_ids_json (ordered),
-  preset_key nullable, enabled bool, position int, created_at.
+  group_id FK nullable (NULL = глобальное правило), preset_key nullable, enabled bool, position int, created_at.
 - `routing_profile`: id=1 singleton, default_exit_ids_json (ordered), enabled bool, updated_at.
 - `routing_revisions`: id, created_at, profile_json, config_hashes_json, status(`pending|applied|failed`), applied_at, error.
 - `server_configs`: id, server_id, revision_id, config_json, sha256, applied_at, result, error.
@@ -108,17 +110,24 @@ backend/
 - `POST /api/v1/auth/login` `{email,password}` → `{user:{email}, csrf_token}` + cookie сессии (HttpOnly).
 - `POST /api/v1/auth/logout`; `GET /api/v1/auth/me` → `{email, csrf_token, weak_password}`;
   `POST /api/v1/auth/password` `{current_password,new_password}`.
-- `GET /api/v1/servers` → `[{id,name,host,roles,region,status,agent_version,xray_version,last_seen_at,revision_id,uptime_24h_pct,traffic_24h}]`.
+- `GET /api/v1/servers` → `[{id,name,host,roles,region,status,agent_version,xray_version,last_seen_at,revision_id,uptime_24h_pct,traffic_24h,preferred_variant,effective_variant,entry_ports}]`;
+  `entry_ports` — TCP-проба каждого порта entry-узла (`id,label,port,healthy,delay_ms,checked_at,preferred,recommended`).
+  `preferred_variant` — профиль, выбранный админом (`tcp-vision|tcp|xhttp|grpc`); `effective_variant` — что панель
+  реально выдаёт сейчас (при заблокированном порте — первый доступный резервный).
 - `POST /api/v1/servers/preflight` `{host,port,user,auth_type,password?,private_key?}` → `{ok, os, arch, sudo, port_443_free, existing_install, host_fingerprint, warnings:[]}`.
 - `POST /api/v1/servers` `{name,host,port,user,auth_type,password?,private_key?,roles,region}` → `{server_id, job_id}` (статус provisioning).
-- `GET /api/v1/servers/{id}`; `POST /api/v1/servers/{id}/actions` `{action:"reapply"|"restart"|"reinstall"|"diagnose"}` → `{job_id}`.
+- `GET /api/v1/servers/{id}`; `PATCH /api/v1/servers/{id}` `{preferred_variant}`; `POST /api/v1/servers/{id}/actions` `{action:"reapply"|"restart"|"reinstall"|"diagnose"}` → `{job_id}`.
 - `DELETE /api/v1/servers/{id}` `{confirm_name}` → `{job_id}`; force: `?force=true`.
 - `GET|POST /api/v1/exits`, `PATCH|DELETE /api/v1/exits/{id}`, `POST /api/v1/exits/{id}/check`.
-- `GET /api/v1/sites`, `POST /api/v1/sites`, `PATCH|DELETE /api/v1/sites/{id}`, `GET /api/v1/sites/presets`.
+- `GET /api/v1/sites?group_id=`, `POST /api/v1/sites` (`group_id` nullable), `PATCH|DELETE /api/v1/sites/{id}`,
+  `GET /api/v1/sites/presets`. Правила группы срабатывают раньше глобальных и только для её клиентов.
 - `GET|PUT /api/v1/routing/profile`, `POST /api/v1/routing/apply` → `{revision_id, job_id}`,
-  `POST /api/v1/routing/check` `{domain}` → `{kind, rule_id, exit_ids, compiled_rule, explanation}`,
+  `POST /api/v1/routing/check` `{domain, client_id?}` → `{kind, rule_id, exit_ids, compiled_rule, explanation, client_id}`,
   `GET /api/v1/routing/revisions`, `GET /api/v1/routing/revisions/{id}`.
-- `GET|POST /api/v1/clients`, `PATCH|DELETE /api/v1/clients/{id}`,
+- `GET|POST /api/v1/groups`, `GET|PATCH|DELETE /api/v1/groups/{id}` →
+  `{id,name,description,color,tags,entry_server_id,exit_ids,exits,clients,enabled,...}`;
+  `POST|PATCH` принимает `client_ids` и переносит клиентов в группу (один клиент = одна группа).
+- `GET|POST /api/v1/clients`, `PATCH|DELETE /api/v1/clients/{id}` (payload поддерживает `group_id`),
   `GET /api/v1/clients/{id}/link?server_id=` → `{url}`, `GET /api/v1/clients/{id}/qr.svg?server_id=`,
   `GET /api/v1/clients/{id}/profile?mode=smart|vless`, `GET /api/v1/clients/{id}/stats`.
 - `GET /api/v1/metrics/overview`, `GET /api/v1/metrics/traffic?range=24h|7d|30d&group_by=server|client`,
@@ -194,10 +203,17 @@ class ExitNodeSpec:
     server_id: int
     inbound: RealityInboundSpec
 
+class GroupRouteSpec:        # папка клиента: email-ы -> цепочка выходов
+    id: int; name: str
+    emails: tuple[str, ...]
+    exit_ids: tuple[int, ...]
+    enabled: bool = True
+
 class RoutingSpec:
     exits: tuple[ExitSpec, ...]
     default_exit_ids: tuple[int, ...]
     site_rules: tuple[SiteRuleSpec, ...]
+    group_routes: tuple[GroupRouteSpec, ...] = ()
     enabled: bool = True
     dns_servers: tuple[str, ...] = ("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query")
 
@@ -212,11 +228,11 @@ def compile_entry_config(inp: EntryCompileInput) -> dict: ...
 def compile_exit_config(inp: ExitCompileInput) -> dict: ...
 def canonical_json(obj: object) -> str    # json.dumps(sort_keys=True, separators=(",",":"), ensure_ascii=False)
 def sha256_json(obj: object) -> str       # sha256(canonical_json(obj).encode()).hexdigest()
-def match_route(domain: str, routing: RoutingSpec) -> RouteDecision
+def match_route(domain: str, routing: RoutingSpec, *, user: str | None = None) -> RouteDecision
 def validate_routing(routing: RoutingSpec) -> list[ProfileIssue]
 ```
 
-`RouteDecision`: `kind: "ru_direct"|"site_rule"|"default"|"block"`, `rule_id: int|None`,
+`RouteDecision`: `kind: "ru_direct"|"site_rule"|"group"|"default"|"block"`, `rule_id: int|None`,
 `exit_ids: tuple[int,...]`, `compiled_rule: dict|None`, `explanation: str`.
 `ProfileIssue`: `code: str; message: str; subject: str|None`.
 
@@ -229,13 +245,16 @@ def validate_routing(routing: RoutingSpec) -> list[ProfileIssue]
    - в правиле не должно быть geosite/AI-доменов уходящих в direct.
 3. `{"type":"field","domain":["geosite:category-ru"],"outboundTag":"direct"}` (locked);
 4. `{"type":"field","ip":["geoip:ru"],"outboundTag":"direct"}`;
-5. catch-all: `{"type":"field","network":"tcp,udp","balancerTag":"bal-default"}` (если default exits есть) иначе `outboundTag:"block"`;
-6. финальное `{"type":"field","network":"tcp,udp","outboundTag":"block"}`.
+5. по одному правилу на каждую enabled группу (по id): `{"type":"field","user":[email...],"balancerTag":"bal-group-<id>"}`;
+   если ни одного доступного выхода цепочки — `outboundTag:"block"` (fail-closed, глобальный default не используется);
+6. catch-all: `{"type":"field","network":"tcp,udp","balancerTag":"bal-default"}` (если default exits есть) иначе `outboundTag:"block"`;
+7. финальное `{"type":"field","network":"tcp,udp","outboundTag":"block"}`.
 
 Первым outbound всегда `{"tag":"block","protocol":"blackhole"}`, затем `direct` (freedom), затем выходы:
-default — тег `exit-<label>`, для правил — `rule-<rule_id>-<label>`. Балансировщики:
-`bal-default` selector `["exit-"]`, `bal-rule-<id>` selector `["rule-<id>-"]`; у каждого `fallbackTag:"block"`, strategy `leastPing`.
-observatory: `subjectSelector:["exit-","rule-"]`, probeUrl `https://www.gstatic.com/generate_204`, probeInterval 30s.
+default — тег `exit-<label>`, для правил — `rule-<rule_id>-<label>`, для групп — `group-<id>-<label>`. Балансировщики:
+`bal-default` selector `["exit-"]`, `bal-rule-<id>` selector `["rule-<id>-"]`, `bal-group-<id>` selector `["group-<id>-"]`;
+у каждого `fallbackTag:"block"`, strategy `leastPing`.
+observatory: `subjectSelector:["exit-","rule-","group-"]`, probeUrl `https://www.gstatic.com/generate_204`, probeInterval 30s.
 inbound: VLESS+REALITY (TCP, flow xtls-rprx-vision), sniffing destOverride `["http","tls","quic"]` routeOnly true.
 api/stats/policy/log — по design.md §6.1; `log.access` = `<base_dir>/log/access.log`, `log.error` = `<base_dir>/log/xray-error.log`;
 api.listen `127.0.0.1:10085`, services HandlerService, LoggerService, StatsService.

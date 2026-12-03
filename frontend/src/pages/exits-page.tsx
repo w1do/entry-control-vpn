@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   CircleAlert,
   Ellipsis,
+  FolderOpen,
   HeartPulse,
   Loader2,
   Pencil,
@@ -25,6 +26,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import {
@@ -66,8 +68,8 @@ import {
 import { ExitHealthBadge } from "@/components/ui/status-badge";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/api-error";
-import type { Exit, ExitCreateRequest, ExitProtocol } from "@/lib/api-types";
-import { exitsQuery, queryKeys, serversQuery, sitesQuery } from "@/lib/queries";
+import type { Exit, ExitCreateRequest, ExitProtocol, SettingsGroup } from "@/lib/api-types";
+import { exitsQuery, groupsQuery, queryKeys, serversQuery, sitesQuery } from "@/lib/queries";
 import { useToast } from "@/lib/toast";
 import {
   bytesToGbString,
@@ -472,6 +474,7 @@ export function ExitsPage() {
   const queryClient = useQueryClient();
   const { success, error: toastError } = useToast();
   const exits = useQuery(exitsQuery);
+  const groups = useQuery(groupsQuery);
   const sites = useQuery(sitesQuery);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Exit | null>(null);
@@ -494,9 +497,20 @@ export function ExitsPage() {
       ? exit.used_by_sites
       : affectedRules(exit.id).map((rule) => rule.name);
 
+  /** Папки групп, в цепочку которых входит выход. */
+  const groupNames = (exit: Exit): string[] => {
+    if (exit.used_by_groups && exit.used_by_groups.length > 0) return exit.used_by_groups;
+    return (groups.data ?? [])
+      .filter((group) => group.exit_ids.includes(exit.id))
+      .map((group) => group.name);
+  };
+
+  const isInUse = (exit: Exit): boolean => inUseNames(exit).length > 0 || groupNames(exit).length > 0;
+
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.exits });
     void queryClient.invalidateQueries({ queryKey: queryKeys.sites });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.groups });
   };
 
   const remove = useMutation({
@@ -538,6 +552,115 @@ export function ExitsPage() {
     onError: (mutationError) => toastError("Не удалось проверить выход", errorMessage(mutationError)),
   });
 
+  /** Папки групп + «Без группы»: один и тот же выход может быть только в одной папке. */
+  const sections = useMemo(() => {
+    const groupedIds = new Set<number>();
+    const result: Array<{ key: string; group: SettingsGroup | null; items: Exit[] }> = [];
+    for (const group of groups.data ?? []) {
+      const items = group.exit_ids
+        .map((exitId) => exitById.get(exitId))
+        .filter((exit): exit is Exit => Boolean(exit));
+      for (const exit of items) groupedIds.add(exit.id);
+      if (items.length > 0) result.push({ key: `group-${group.id}`, group, items });
+    }
+    const ungrouped = (exits.data ?? []).filter((exit) => !groupedIds.has(exit.id));
+    if (ungrouped.length > 0 || result.length === 0) {
+      result.push({ key: "ungrouped", group: null, items: ungrouped });
+    }
+    return result;
+  }, [exits.data, exitById, groups.data]);
+
+  function renderExitRow(exit: Exit) {
+    const rules = affectedRules(exit.id);
+    const budget = exit.bandwidth_budget_bytes ?? null;
+    const used = exit.used_bytes ?? 0;
+    return (
+      <TableRow key={exit.id}>
+        <TableCell>
+          <div className="font-medium">{exit.label}</div>
+          <div className="text-xs text-muted-foreground">
+            {exit.server_name ? `${exit.server_name} · ` : ""}
+            {regionLabel(exit.region)}
+          </div>
+        </TableCell>
+        <TableCell>
+          <div className="text-sm">
+            {exit.kind === "node" ? "Exit-узел" : "Внешний прокси"}
+          </div>
+          <div className="text-xs text-muted-foreground">
+            {exitProtocolLabel(exit.protocol)}
+          </div>
+        </TableCell>
+        <TableCell className="font-mono text-xs">
+          {exit.endpoint_host}:{exit.endpoint_port}
+        </TableCell>
+        <TableCell>
+          <div className="space-y-1">
+            <ExitHealthBadge health={exit.health} />
+            <div className="text-xs text-muted-foreground">
+              {exit.last_check_at ? formatRelative(exit.last_check_at) : "не проверялся"}
+              {exit.last_delay_ms ? ` · ${exit.last_delay_ms} мс` : ""}
+            </div>
+          </div>
+        </TableCell>
+        <TableCell>
+          {budget ? (
+            <div className="w-36 space-y-1">
+              <div className="flex justify-between text-xs text-muted-foreground">
+                <span>{formatBytes(used)}</span>
+                <span>{formatPercent(percent(used, budget))}</span>
+              </div>
+              <Progress value={percent(used, budget)} />
+              <p className="text-[11px] text-muted-foreground">бюджет {formatBytes(budget)}</p>
+            </div>
+          ) : (
+            <span className="text-sm">{formatBytes(used)}</span>
+          )}
+        </TableCell>
+        <TableCell>
+          <Switch
+            checked={exit.enabled}
+            onCheckedChange={(checked) => {
+              if (!checked && (rules.length > 0 || groupNames(exit).length > 0)) setToggleTarget(exit);
+              else toggle.mutate({ exit, enabled: checked });
+            }}
+            disabled={toggle.isPending}
+            aria-label={`Включить выход ${exit.label}`}
+          />
+        </TableCell>
+        <TableCell>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label={`Действия для ${exit.label}`}>
+                <Ellipsis className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={() => check.mutate(exit)}>
+                <HeartPulse className="size-4" />
+                Проверить сейчас
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onClick={() => {
+                  setEditing(exit);
+                  setDialogOpen(true);
+                }}
+              >
+                <Pencil className="size-4" />
+                Изменить
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem destructive onClick={() => setDeleteTarget({ exit })}>
+                <Trash2 className="size-4" />
+                Удалить
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </TableCell>
+      </TableRow>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -576,115 +699,76 @@ export function ExitsPage() {
             }
           />
         ) : (
-          <Card>
-            <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Выход</TableHead>
-                    <TableHead>Тип / протокол</TableHead>
-                    <TableHead>Endpoint</TableHead>
-                    <TableHead>Здоровье</TableHead>
-                    <TableHead>Трафик</TableHead>
-                    <TableHead>Включён</TableHead>
-                    <TableHead className="w-10" aria-label="Действия" />
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {(exits.data ?? []).map((exit) => {
-                    const rules = affectedRules(exit.id);
-                    const budget = exit.bandwidth_budget_bytes ?? null;
-                    const used = exit.used_bytes ?? 0;
-                    return (
-                      <TableRow key={exit.id}>
-                        <TableCell>
-                          <div className="font-medium">{exit.label}</div>
-                          <div className="text-xs text-muted-foreground">{regionLabel(exit.region)}</div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-sm">
-                            {exit.kind === "node" ? "Exit-узел" : "Внешний прокси"}
-                          </div>
-                          <div className="text-xs text-muted-foreground">
-                            {exitProtocolLabel(exit.protocol)}
-                          </div>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">
-                          {exit.endpoint_host}:{exit.endpoint_port}
-                        </TableCell>
-                        <TableCell>
-                          <div className="space-y-1">
-                            <ExitHealthBadge health={exit.health} />
-                            <div className="text-xs text-muted-foreground">
-                              {exit.last_check_at ? formatRelative(exit.last_check_at) : "не проверялся"}
-                              {exit.last_delay_ms ? ` · ${exit.last_delay_ms} мс` : ""}
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          {budget ? (
-                            <div className="w-36 space-y-1">
-                              <div className="flex justify-between text-xs text-muted-foreground">
-                                <span>{formatBytes(used)}</span>
-                                <span>{formatPercent(percent(used, budget))}</span>
-                              </div>
-                              <Progress value={percent(used, budget)} />
-                              <p className="text-[11px] text-muted-foreground">бюджет {formatBytes(budget)}</p>
-                            </div>
-                          ) : (
-                            <span className="text-sm">{formatBytes(used)}</span>
-                          )}
-                        </TableCell>
-                        <TableCell>
-                          <Switch
-                            checked={exit.enabled}
-                            onCheckedChange={(checked) => {
-                              if (!checked && rules.length > 0) setToggleTarget(exit);
-                              else toggle.mutate({ exit, enabled: checked });
-                            }}
-                            disabled={toggle.isPending}
-                            aria-label={`Включить выход ${exit.label}`}
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon" aria-label={`Действия для ${exit.label}`}>
-                                <Ellipsis className="size-4" />
-                              </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end">
-                              <DropdownMenuItem onClick={() => check.mutate(exit)}>
-                                <HeartPulse className="size-4" />
-                                Проверить сейчас
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  setEditing(exit);
-                                  setDialogOpen(true);
-                                }}
-                              >
-                                <Pencil className="size-4" />
-                                Изменить
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                destructive
-                                onClick={() => setDeleteTarget({ exit })}
-                              >
-                                <Trash2 className="size-4" />
-                                Удалить
-                              </DropdownMenuItem>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </TableCell>
+          <div className="space-y-4">
+            {sections.map((section) => (
+              <Card key={section.key}>
+                <CardContent className="p-0">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-muted/20 px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <FolderOpen
+                       className="size-4"
+                        style={{ color: section.group?.color ?? undefined }}
+                      />
+                      <span className="text-sm font-semibold">
+                        {section.group?.name ?? "Без группы"}
+                      </span>
+                    </div>
+                    {section.group ? (
+                      <>
+                        {(section.group.tags ?? []).map((tag) => (
+                          <Badge key={tag} variant="secondary" className="font-normal">
+                            {tag}
+                          </Badge>
+                        ))}
+                        <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                          <Badge variant="outline" className="font-normal">
+                            вход:{" "}
+                            {section.group.servers
+                              .filter((server) => server.roles === "entry" || server.roles === "both")
+                              .map((server) => server.name)
+                              .join(", ") || "любой"}
+                          </Badge>
+                          <Badge variant="outline" className="font-normal">
+                            выход:{" "}
+                            {section.group.servers
+                              .filter((server) => server.roles === "exit" || server.roles === "both")
+                              .map((server) => server.name)
+                              .join(", ") || "не выбран"}
+                          </Badge>
+                          <span>
+                            {section.group.exits.length > 0
+                              ? section.group.exits.map((exit) => exit.label).join(" / ")
+                              : ""}
+                          </span>
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        выходы вне папок клиентов
+                      </span>
+                    )}
+                    <Badge variant="muted" className="ml-auto">
+                      {section.items.length}
+                    </Badge>
+                  </div>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Выход</TableHead>
+                        <TableHead>Тип / протокол</TableHead>
+                        <TableHead>Endpoint</TableHead>
+                        <TableHead>Здоровье</TableHead>
+                        <TableHead>Трафик</TableHead>
+                        <TableHead>Включён</TableHead>
+                        <TableHead className="w-10" aria-label="Действия" />
                       </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
+                    </TableHeader>
+                    <TableBody>{section.items.map(renderExitRow)}</TableBody>
+                  </Table>
+                </CardContent>
+              </Card>
+            ))}
+          </div>
         )}
       </QueryState>
 
@@ -706,12 +790,17 @@ export function ExitsPage() {
               Выход исчезнет из конфигураций entry-узлов. Сайты, у которых он был единственным
               разрешённым, начнут блокироваться (fail-closed).
             </AlertDialogDescription>
-            {deleteTarget && inUseNames(deleteTarget.exit).length > 0 ? (
+            {deleteTarget && isInUse(deleteTarget.exit) ? (
               <Alert variant="warning">
                 <CircleAlert aria-hidden />
                 <AlertDescription>
-                  Выход используется в правилах: {inUseNames(deleteTarget.exit).join(", ")}. Backend
-                  отклонит удаление (exit_in_use) — сначала уберите его из allowlist этих правил.
+                  {inUseNames(deleteTarget.exit).length > 0
+                    ? `Используется в правилах: ${inUseNames(deleteTarget.exit).join(", ")}. `
+                    : null}
+                  {groupNames(deleteTarget.exit).length > 0
+                    ? `Входит в группы: ${groupNames(deleteTarget.exit).join(", ")}. `
+                    : null}
+                  Backend отклонит удаление (exit_in_use) — сначала уберите выход из правил и групп.
                 </AlertDescription>
               </Alert>
             ) : null}
@@ -720,7 +809,7 @@ export function ExitsPage() {
             <AlertDialogCancel>Отмена</AlertDialogCancel>
             <AlertDialogAction
               destructive
-              disabled={Boolean(deleteTarget && inUseNames(deleteTarget.exit).length > 0) || remove.isPending}
+              disabled={Boolean(deleteTarget && isInUse(deleteTarget.exit)) || remove.isPending}
               onClick={() => {
                 if (deleteTarget) remove.mutate(deleteTarget.exit.id);
               }}
@@ -739,14 +828,22 @@ export function ExitsPage() {
               <span className="flex gap-2">
                 <CircleAlert className="mt-0.5 size-4 shrink-0" />
                 <span>
-                  Правила, где он разрешён:{" "}
-                  {toggleTarget
-                    ? affectedRules(toggleTarget.id)
+                  {toggleTarget && affectedRules(toggleTarget.id).length > 0 ? (
+                    <>
+                      Правила, где он разрешён:{" "}
+                      {affectedRules(toggleTarget.id)
                         .map((rule) => `«${rule.name}»`)
-                        .join(", ")
-                    : ""}
-                  . Если других доступных выходов не останется, трафик этих сайтов будет
-                  блокироваться — это ожидаемое поведение fail-closed.
+                        .join(", ")}
+                      .{" "}
+                    </>
+                  ) : null}
+                  {toggleTarget && groupNames(toggleTarget).length > 0
+                    ? `Группы, в цепочку которых он входит: ${groupNames(toggleTarget)
+                        .map((name) => `«${name}»`)
+                        .join(", ")}. `
+                    : null}
+                  Если других доступных выходов не останется, трафик этих сайтов и клиентов групп
+                  будет блокироваться — это ожидаемое поведение fail-closed.
                 </span>
               </span>
             </AlertDialogDescription>

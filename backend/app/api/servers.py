@@ -11,11 +11,13 @@ from sqlalchemy.orm import selectinload
 
 from app.api.deps import AuthContext, get_auth, require_csrf
 from app.api.errors import ApiError
+from app.compiler.transports import MAIN_VARIANT, VARIANTS, variant_by_id
 from app.core.db import get_session
 from app.core.security import new_uuid
 from app.core.timeutils import utcnow
 from app.models.ops import Event, MetricsBucket
 from app.models.servers import Server, ServerSecret
+from app.services.entry_health import health_map, pick_variant
 from app.services.jobs import create_job
 from app.services.reality import generate_x25519, new_short_id
 
@@ -30,6 +32,29 @@ REALITY_DESTS = [  # first entry is the default camouflage target
     "www.cloudflare.com",
     "www.amazon.com",
 ]
+
+
+def _entry_ports(server: Server) -> list[dict[str, Any]]:
+    """Per-variant probe results for entry nodes (empty for exit-only nodes)."""
+    if getattr(server, "roles", None) not in {"entry", "both"}:
+        return []
+    measured = health_map(server)
+    recommended = pick_variant(server, health=measured).id
+    preferred = server.preferred_variant or MAIN_VARIANT.id
+    return [
+        {
+            "id": variant.id,
+            "label": variant.label,
+            "network": variant.network,
+            "port": variant.port,
+            "healthy": measured.get(variant.id, {}).get("ok"),
+            "delay_ms": measured.get(variant.id, {}).get("delay_ms"),
+            "checked_at": measured.get(variant.id, {}).get("checked_at"),
+            "preferred": variant.id == preferred,
+            "recommended": variant.id == recommended,
+        }
+        for variant in VARIANTS
+    ]
 
 
 def _server_dict(server: Server, traffic_24h: int = 0, uptime_24h_pct: int | None = None) -> dict[str, Any]:
@@ -54,6 +79,10 @@ def _server_dict(server: Server, traffic_24h: int = 0, uptime_24h_pct: int | Non
         "base_dir": server.base_dir,
         "traffic_24h": traffic_24h,
         "uptime_24h_pct": uptime_24h_pct,
+        # Which client transport the panel hands out for this node and why.
+        "preferred_variant": server.preferred_variant or MAIN_VARIANT.id,
+        "effective_variant": pick_variant(server).id,
+        "entry_ports": _entry_ports(server),
         "reality": None
         if secret is None
         else {
@@ -243,6 +272,41 @@ async def get_server(
     payload = _server_dict(server, traffic.get(server.id, 0), uptime.get(server.id))
     payload["actions"] = sorted(ACTIONS)
     return payload
+
+
+@router.patch("/{server_id}")
+async def update_server(
+    server_id: int,
+    payload: dict,
+    auth: AuthContext = Depends(require_csrf),
+    db: AsyncSession = Depends(get_session),
+) -> dict:
+    """Change operator-tunable node settings (currently the preferred transport)."""
+    server = await db.get(Server, server_id)
+    if server is None:
+        raise ApiError("server_not_found", "Сервер не найден", 404)
+    if "preferred_variant" in payload:
+        value = str(payload["preferred_variant"])
+        if variant_by_id(value) is None:
+            raise ApiError(
+                "invalid_variant",
+                "preferred_variant: " + ", ".join(v.id for v in VARIANTS),
+                400,
+            )
+        server.preferred_variant = value
+        db.add(
+            Event(
+                kind="server_variant_changed",
+                actor=auth.user.email,
+                payload_json={"server_id": server.id, "preferred_variant": value},
+            )
+        )
+    await db.commit()
+    refreshed = await db.scalar(
+        select(Server).options(selectinload(Server.secret)).where(Server.id == server_id)
+    )
+    assert refreshed is not None
+    return _server_dict(refreshed)
 
 
 @router.post("/{server_id}/actions", status_code=202)

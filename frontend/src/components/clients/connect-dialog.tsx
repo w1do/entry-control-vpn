@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { AlertCircle, Copy, Download, Loader2, QrCode, ServerOff, TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -39,9 +39,21 @@ export function ConnectDialog({ client, onOpenChange }: ConnectDialogProps) {
   const [serverId, setServerId] = useState<string>("");
   const servers = useQuery({ ...serversQuery, enabled: Boolean(client) });
 
-  const entryServers = (servers.data ?? []).filter(
+  // Клиент из группы настроек подключается к entry-узлу своей папки.
+  useEffect(() => {
+    if (!client) return;
+    setServerId(
+      client.group_entry_server_id ? String(client.group_entry_server_id) : "",
+    );
+  }, [client?.id, client?.group_entry_server_id]);
+
+  const allEntryServers = (servers.data ?? []).filter(
     (server) => server.roles === "entry" || server.roles === "both",
   );
+  // Клиент из группы настроек зарегистрирован только на entry-узле своей папки.
+  const entryServers = client?.group_entry_server_id
+    ? allEntryServers.filter((server) => server.id === client.group_entry_server_id)
+    : allEntryServers;
   const activeServerId = serverId || (entryServers[0] ? String(entryServers[0].id) : "");
   const activeServer = entryServers.find((server) => String(server.id) === activeServerId);
 
@@ -52,8 +64,25 @@ export function ConnectDialog({ client, onOpenChange }: ConnectDialogProps) {
     retry: false,
   });
 
-  const variants = connection.data?.variants ?? [];
+  const variants = useMemo(() => {
+    const list = [...(connection.data?.variants ?? [])];
+    // Рекомендуемый профиль первым, недоступные порты — в конце.
+    return list.sort((a, b) => {
+      const byRecommended = Number(Boolean(b.recommended)) - Number(Boolean(a.recommended));
+      if (byRecommended !== 0) return byRecommended;
+      return Number(b.healthy !== false) - Number(a.healthy !== false);
+    });
+  }, [connection.data]);
   const subscriptionUrl = connection.data?.smart?.subscription_url ?? "";
+  const effectiveVariant = variants.find(
+    (item) => item.id === connection.data?.effective_variant,
+  );
+  const preferredVariant = variants.find(
+    (item) => item.id === connection.data?.preferred_variant,
+  );
+  const portFallback =
+    Boolean(connection.data) &&
+    connection.data?.preferred_variant !== connection.data?.effective_variant;
 
   const downloadProfile = useMutation({
     mutationFn: async () => {
@@ -106,6 +135,11 @@ export function ConnectDialog({ client, onOpenChange }: ConnectDialogProps) {
           <>
             <div className="space-y-1.5">
               <p className="text-sm font-medium">Entry-узел</p>
+              {client?.group_name ? (
+                <p className="text-xs text-muted-foreground">
+                  Папка «{client.group_name}»: entry и выходы заданы группой настроек.
+                </p>
+              ) : null}
               <Select value={activeServerId} onValueChange={setServerId}>
                 <SelectTrigger aria-label="Entry-узел для подключения">
                   <SelectValue placeholder="Выберите entry-узел" />
@@ -125,6 +159,21 @@ export function ConnectDialog({ client, onOpenChange }: ConnectDialogProps) {
                 </p>
               ) : null}
             </div>
+
+            {portFallback && effectiveVariant ? (
+              <Alert variant="warning">
+                <TriangleAlert aria-hidden />
+                <AlertTitle>Основной порт не отвечает</AlertTitle>
+                <AlertDescription>
+                  {preferredVariant
+                    ? preferredVariant.label + " (" + preferredVariant.port + "/tcp)"
+                    : "Основной профиль"}{" "}
+                  недоступен с панели — клиенту выдаётся{" "}
+                  {effectiveVariant.label + " (" + effectiveVariant.port + "/tcp)"}. Состояние портов —
+                  на странице узла.
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-muted/30 px-3 py-2 text-sm">
               <span className="text-muted-foreground">Выход трафика:</span>
@@ -233,7 +282,11 @@ function VariantCard({ variant, clientName }: VariantCardProps) {
           <p className="text-sm font-medium">{variant.label}</p>
           <p className="text-xs text-muted-foreground">{variant.description}</p>
         </div>
-        <Badge variant="muted">{variant.port}/tcp</Badge>
+        <div className="flex flex-col items-end gap-1">
+          <Badge variant="muted">{variant.port}/tcp</Badge>
+          {variant.recommended ? <Badge variant="success">рекомендуется</Badge> : null}
+          {variant.healthy === false ? <Badge variant="destructive">порт недоступен</Badge> : null}
+        </div>
       </div>
 
       <div className="flex justify-center py-1">

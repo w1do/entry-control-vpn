@@ -12,7 +12,7 @@ from app.api.deps import AuthContext, get_auth, require_csrf
 from app.api.errors import ApiError
 from app.core.db import get_session
 from app.core.timeutils import utcnow
-from app.models.routing import Exit, SiteRule
+from app.models.routing import Exit, SettingsGroup, SiteRule
 from app.models.servers import Server
 from app.services.exit_health import check_exit as probe_exit
 
@@ -22,7 +22,12 @@ _LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,23}$")
 PROTOCOLS = {"vless_reality", "http", "socks5"}
 
 
-def _exit_dict(exit: Exit, server: Server | None = None, used_by: list[str] | None = None) -> dict[str, Any]:
+def _exit_dict(
+    exit: Exit,
+    server: Server | None = None,
+    used_by: list[str] | None = None,
+    used_by_groups: list[str] | None = None,
+) -> dict[str, Any]:
     return {
         "id": exit.id,
         "kind": exit.kind,
@@ -41,6 +46,7 @@ def _exit_dict(exit: Exit, server: Server | None = None, used_by: list[str] | No
         "bandwidth_budget_bytes": exit.bandwidth_budget_bytes,
         "used_bytes": exit.used_bytes,
         "used_by_sites": used_by or [],
+        "used_by_groups": used_by_groups or [],
     }
 
 
@@ -52,12 +58,18 @@ async def list_exits(
     exits = (await db.scalars(select(Exit).order_by(Exit.id))).all()
     servers = {server.id: server for server in (await db.scalars(select(Server))).all()}
     sites = (await db.scalars(select(SiteRule))).all()
+    groups = (await db.scalars(select(SettingsGroup))).all()
     result = []
     for exit in exits:
         used_by = [
             site.name for site in sites if exit.id in (site.allowed_exit_ids_json or [])
         ]
-        result.append(_exit_dict(exit, servers.get(exit.server_id), used_by))
+        used_by_groups = [
+            group.name for group in groups if exit.id in (group.exit_ids_json or [])
+        ]
+        result.append(
+            _exit_dict(exit, servers.get(exit.server_id), used_by, used_by_groups)
+        )
     return result
 
 
@@ -211,6 +223,17 @@ async def delete_exit(
         raise ApiError(
             "exit_in_use",
             "Выход используется в правилах сайтов: " + ", ".join(used_by),
+            409,
+        )
+    used_by_groups = [
+        group.name
+        for group in (await db.scalars(select(SettingsGroup))).all()
+        if exit_id in (group.exit_ids_json or [])
+    ]
+    if used_by_groups:
+        raise ApiError(
+            "exit_in_use",
+            "Выход используется в группах настроек: " + ", ".join(used_by_groups),
             409,
         )
     await db.delete(exit)

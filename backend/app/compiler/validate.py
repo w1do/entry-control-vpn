@@ -24,7 +24,7 @@ from .routing import (
     geosite_tag_and_attributes,
     is_valid_label,
 )
-from .types import ExitSpec, ProfileIssue, RoutingSpec, SiteRuleSpec
+from .types import ExitSpec, GroupRouteSpec, ProfileIssue, RoutingSpec, SiteRuleSpec
 
 _RU_TLDS = ("ru", "su", "рф", "xn--p1ai")
 
@@ -228,10 +228,20 @@ def _validate_value(rule: SiteRuleSpec, value: object) -> list[ProfileIssue]:
 
 
 def _validate_site_rule(
-    rule: SiteRuleSpec, exits_by_id: dict[int, ExitSpec]
+    rule: SiteRuleSpec,
+    exits_by_id: dict[int, ExitSpec],
+    group_ids: set[int],
 ) -> list[ProfileIssue]:
     issues: list[ProfileIssue] = []
     subject = f"site_rule:{rule.id}"
+    if rule.group_id is not None and rule.group_id not in group_ids:
+        issues.append(
+            _issue(
+                "site_rule_unknown_group",
+                f"Правило {rule.name!r} (id={rule.id}): группа id={rule.group_id} не найдена",
+                subject,
+            )
+        )
     if rule.match_type not in MATCH_TYPES:
         issues.append(
             _issue(
@@ -279,6 +289,51 @@ def _validate_site_rule(
                 subject,
             )
         )
+    return issues
+
+
+def _validate_group(
+    group: GroupRouteSpec,
+    exits_by_id: dict[int, ExitSpec],
+    seen_emails: dict[str, int],
+    seen_group_ids: set[int],
+) -> list[ProfileIssue]:
+    issues: list[ProfileIssue] = []
+    subject = f"group:{group.id}"
+    if group.id in seen_group_ids:
+        issues.append(
+            _issue(
+                "group_duplicate_id",
+                f"Группа настроек id={group.id} встречается больше одного раза",
+                subject,
+            )
+        )
+    if not group.name.strip():
+        issues.append(_issue("group_name_empty", f"Группа id={group.id}: пустое название", subject))
+    unknown = [exit_id for exit_id in group.exit_ids if exit_id not in exits_by_id]
+    if unknown:
+        issues.append(
+            _issue(
+                "group_unknown_exit",
+                f"Группа {group.name!r} (id={group.id}): выходы {unknown} не найдены в реестре",
+                subject,
+            )
+        )
+    for raw_email in group.emails:
+        email = str(raw_email).strip()
+        if not email:
+            continue
+        other = seen_emails.get(email)
+        if other is not None and other != group.id:
+            issues.append(
+                _issue(
+                    "group_client_conflict",
+                    f"Клиент {email!r} назначен сразу в группы id={other} и id={group.id}",
+                    subject,
+                )
+            )
+        else:
+            seen_emails[email] = group.id
     return issues
 
 
@@ -331,7 +386,15 @@ def validate_routing(routing: RoutingSpec) -> list[ProfileIssue]:
             )
             continue
         seen_rule_ids.add(rule.id)
-        issues.extend(_validate_site_rule(rule, exits_by_id))
+        issues.extend(_validate_site_rule(rule, exits_by_id, {group.id for group in routing.group_routes}))
+
+    seen_group_ids: set[int] = set()
+    seen_group_emails: dict[str, int] = {}
+    for group in routing.group_routes:
+        issues.extend(
+            _validate_group(group, exits_by_id, seen_group_emails, seen_group_ids)
+        )
+        seen_group_ids.add(group.id)
 
     if not routing.dns_servers:
         issues.append(

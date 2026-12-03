@@ -21,7 +21,12 @@ from helpers import (
     vless_exit,
 )
 
-from app.compiler import canonical_json, compile_entry_config, compile_exit_config
+from app.compiler import (
+    GroupRouteSpec,
+    canonical_json,
+    compile_entry_config,
+    compile_exit_config,
+)
 
 BASE_DIRS: list[Path] = []
 
@@ -41,6 +46,14 @@ def _golden_routing():  # noqa: ANN202 - test helper
             socks_exit(4, "res-socks"),
         ),
         default_exit_ids=(1, 2),
+        group_routes=(
+            GroupRouteSpec(
+                id=10,
+                name="Клиент Дмитрий",
+                emails=("client-1@vpn",),
+                exit_ids=(2, 3),
+            ),
+        ),
         site_rules=(
             site_rule(5, values=("anthropic.com", "claude.ai", "api.anthropic.com")),
             site_rule(

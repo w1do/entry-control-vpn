@@ -21,10 +21,18 @@ from app.compiler import (
     validate_routing,
 )
 from app.core.db import get_session
-from app.models.routing import Exit, RoutingProfile, RoutingRevision, SiteRule
+from app.models.routing import (
+    Client,
+    Exit,
+    RoutingProfile,
+    RoutingRevision,
+    SettingsGroup,
+    SiteRule,
+)
 from app.models.servers import ServerConfig, ServerSecret
 from app.services import routing_apply
 from app.services.jobs import create_job
+from app.services.routing_apply import group_specs
 
 router = APIRouter(prefix="/api/v1/routing", tags=["routing"])
 
@@ -105,6 +113,7 @@ def _site_specs(rules: list[SiteRule]) -> tuple[SiteRuleSpec, ...]:
             match_type=rule.match_type,
             values=tuple(rule.values_json or ()),
             allowed_exit_ids=tuple(rule.allowed_exit_ids),
+            group_id=rule.group_id,
             enabled=rule.enabled,
             position=rule.position,
         )
@@ -113,12 +122,19 @@ def _site_specs(rules: list[SiteRule]) -> tuple[SiteRuleSpec, ...]:
 
 
 def _routing_spec(
-    profile: RoutingProfile, exits: list[Exit], rules: list[SiteRule], secrets: dict[int, ServerSecret], box: Any
+    profile: RoutingProfile,
+    exits: list[Exit],
+    rules: list[SiteRule],
+    secrets: dict[int, ServerSecret],
+    box: Any,
+    groups: list[SettingsGroup] | None = None,
+    clients: list[Client] | None = None,
 ) -> RoutingSpec:
     return RoutingSpec(
         exits=_exit_specs(exits, secrets, box),
         default_exit_ids=tuple(profile.default_exit_ids),
         site_rules=_site_specs(rules),
+        group_routes=group_specs(groups or [], clients or []),
         enabled=profile.enabled,
     )
 
@@ -158,9 +174,11 @@ async def get_profile(
     profile = await _default_profile(db)
     exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
     rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all())
+    groups = list((await db.scalars(select(SettingsGroup).order_by(SettingsGroup.id))).all())
+    clients = list((await db.scalars(select(Client).order_by(Client.id))).all())
     secrets = _all_secrets(list((await db.scalars(select(ServerSecret))).all()))
     box = request.app.state.secret_box
-    spec = _routing_spec(profile, exits, rules, secrets, box)
+    spec = _routing_spec(profile, exits, rules, secrets, box, groups=groups, clients=clients)
     issues = _profile_issues(spec)
     return {
         "enabled": profile.enabled,
@@ -183,10 +201,21 @@ async def get_profile(
             {
                 "id": rule.id,
                 "name": rule.name,
+                "group_id": rule.group_id,
                 "allowed_exit_ids": rule.allowed_exit_ids,
                 "enabled": rule.enabled,
             }
             for rule in rules
+        ],
+        "groups": [
+            {
+                "id": group.id,
+                "name": group.name,
+                "exit_ids": group.exit_ids,
+                "enabled": group.enabled,
+                "client_count": sum(1 for client in clients if client.group_id == group.id),
+            }
+            for group in groups
         ],
     }
 
@@ -201,6 +230,8 @@ async def update_profile(
     profile = await _default_profile(db)
     exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
     rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all())
+    groups = list((await db.scalars(select(SettingsGroup).order_by(SettingsGroup.id))).all())
+    clients = list((await db.scalars(select(Client).order_by(Client.id))).all())
     secrets = _all_secrets(list((await db.scalars(select(ServerSecret))).all()))
     box = request.app.state.secret_box
     if "default_exit_ids" in payload:
@@ -216,7 +247,7 @@ async def update_profile(
     if "enabled" in payload:
         profile.enabled = bool(payload["enabled"])
     await db.flush()
-    spec = _routing_spec(profile, exits, rules, secrets, box)
+    spec = _routing_spec(profile, exits, rules, secrets, box, groups=groups, clients=clients)
     issues = _profile_issues(spec)
     if profile.enabled and issues:
         await db.rollback()
@@ -240,20 +271,36 @@ async def check_route(
     domain = str(payload.get("domain", "")).strip().lower()
     if not domain:
         raise ApiError("invalid_domain", "Укажите домен", 400)
+    client_id = payload.get("client_id")
+    client: Client | None = None
+    if client_id not in (None, "", 0):
+        try:
+            client = await db.get(Client, int(client_id))
+        except (TypeError, ValueError) as exc:
+            raise ApiError("invalid_client", "client_id должен быть числом", 400) from exc
+        if client is None:
+            raise ApiError("client_not_found", "Клиент не найден", 404)
     profile = await _default_profile(db)
     exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
     rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all())
+    groups = list((await db.scalars(select(SettingsGroup).order_by(SettingsGroup.id))).all())
+    clients = list((await db.scalars(select(Client).order_by(Client.id))).all())
     secrets = _all_secrets(list((await db.scalars(select(ServerSecret))).all()))
-    spec = _routing_spec(profile, exits, rules, secrets, request.app.state.secret_box)
+    spec = _routing_spec(
+        profile, exits, rules, secrets, request.app.state.secret_box,
+        groups=groups, clients=clients,
+    )
     artifacts = Path(request.app.state.settings.artifacts_dir)
     geodata_kwargs: dict[str, str] = {}
     if (artifacts / "geosite.dat").is_file():
         geodata_kwargs["geosite_path"] = str(artifacts / "geosite.dat")
     if (artifacts / "geoip.dat").is_file():
         geodata_kwargs["geoip_path"] = str(artifacts / "geoip.dat")
-    decision = match_route(domain, spec, **geodata_kwargs)
+    decision = match_route(domain, spec, user=client.email_tag if client else None, **geodata_kwargs)
     payload = dataclasses.asdict(decision)
     payload["geodata"] = "exact" if geodata_kwargs else "heuristic"
+    payload["client_id"] = client.id if client else None
+    payload["client_name"] = client.name if client else None
     return payload
 
 

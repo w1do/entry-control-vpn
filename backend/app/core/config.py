@@ -57,6 +57,8 @@ class Settings(BaseSettings):
     agent_version: str = "0.1.0"
     heartbeat_offline_seconds: int = 90
     exit_health_interval_seconds: int = 30
+    # How often the panel TCP-probes every transport port of every entry node.
+    entry_health_interval_seconds: int = 120
     scheduler_enabled: bool = True
 
     @field_validator("encryption_key")

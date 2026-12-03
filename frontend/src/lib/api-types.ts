@@ -68,6 +68,28 @@ export interface Server {
   base_dir?: string | null;
   created_at?: string | null;
   degraded_reason?: string | null;
+  /** Профиль, который панель выдаёт клиентам (при блокировке порта — резервный). */
+  preferred_variant?: string;
+  effective_variant?: string;
+  /** Результаты TCP-проб портов entry-узла. */
+  entry_ports?: EntryPortHealth[];
+}
+
+export interface EntryPortHealth {
+  id: string;
+  label: string;
+  network: "tcp" | "xhttp" | "grpc";
+  port: number;
+  /** null — порт ещё не проверялся. */
+  healthy: boolean | null;
+  delay_ms?: number | null;
+  checked_at?: string | null;
+  preferred: boolean;
+  recommended: boolean;
+}
+
+export interface ServerUpdateRequest {
+  preferred_variant: string;
 }
 
 export interface PreflightRequest {
@@ -173,6 +195,7 @@ export interface Exit {
   server_name?: string | null;
   /** Названия правил, где выход разрешён (GET /exits). */
   used_by_sites?: string[];
+  used_by_groups?: string[];
 }
 
 export interface ExitCreateRequest {
@@ -203,6 +226,8 @@ export interface SiteRule {
   match_type: SiteMatchType;
   values: string[];
   allowed_exit_ids: number[];
+  group_id?: number | null;
+  group_name?: string | null;
   preset_key?: string | null;
   enabled: boolean;
   position: number;
@@ -214,6 +239,7 @@ export interface SiteRuleCreateRequest {
   match_type: SiteMatchType;
   values: string[];
   allowed_exit_ids: number[];
+  group_id?: number | null;
   preset_key?: string | null;
   enabled?: boolean;
 }
@@ -256,6 +282,13 @@ export interface RoutingProfile {
     health: ExitHealth;
   }>;
   sites?: Array<{ id: number; name: string; allowed_exit_ids: number[]; enabled: boolean }>;
+  groups?: Array<{
+    id: number;
+    name: string;
+    exit_ids: number[];
+    enabled: boolean;
+    client_count: number;
+  }>;
 }
 
 export interface RoutingProfileUpdate {
@@ -263,7 +296,7 @@ export interface RoutingProfileUpdate {
   enabled: boolean;
 }
 
-export type RouteKind = "ru_direct" | "site_rule" | "default" | "block";
+export type RouteKind = "ru_direct" | "site_rule" | "group" | "default" | "block";
 
 export interface RouteCheckResult {
   kind: RouteKind;
@@ -271,6 +304,8 @@ export interface RouteCheckResult {
   exit_ids: number[];
   compiled_rule: Record<string, unknown> | null;
   explanation: string;
+  client_id?: number | null;
+  client_name?: string | null;
 }
 
 export type RevisionStatus = "pending" | "applied" | "failed";
@@ -317,6 +352,12 @@ export interface Client {
   email_tag: string;
   enabled: boolean;
   traffic_limit_bytes: number | null;
+  /** Папка настроек, в которой сидит клиент (null = без группы). */
+  group_id?: number | null;
+  group_name?: string | null;
+  group_color?: string | null;
+  group_tags?: string[];
+  group_entry_server_id?: number | null;
   /** Суммарный трафик за всё время (GET /clients). */
   traffic_bytes?: number | null;
   created_at?: string | null;
@@ -333,13 +374,74 @@ export interface ClientCreateRequest {
   name: string;
   traffic_limit_bytes?: number | null;
   enabled?: boolean;
+  group_id?: number | null;
 }
 
 export interface ClientUpdateRequest {
   name?: string;
   enabled?: boolean;
   traffic_limit_bytes?: number | null;
+  group_id?: number | null;
 }
+
+export interface SettingsGroupClient {
+  id: number;
+  name: string;
+  email_tag: string;
+  enabled: boolean;
+}
+
+export interface SettingsGroupExit {
+  id: number;
+  label: string;
+  server_id?: number | null;
+  region: string | null;
+  kind: ExitKind;
+  enabled: boolean;
+  health: ExitHealth;
+}
+
+export interface SettingsGroupServer {
+  id: number;
+  name: string;
+  host: string;
+  roles: ServerRole;
+  region: string | null;
+  status: ServerStatus;
+}
+
+export interface SettingsGroup {
+  id: number;
+  name: string;
+  description: string | null;
+  color: string;
+  tags: string[];
+  server_ids: number[];
+  servers: SettingsGroupServer[];
+  entry_server_id: number | null;
+  entry_server_name: string | null;
+  entry_server_region: string | null;
+  exit_ids: number[];
+  exits: SettingsGroupExit[];
+  clients: SettingsGroupClient[];
+  enabled: boolean;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface SettingsGroupCreateRequest {
+  name: string;
+  description?: string | null;
+  color?: string;
+  tags?: string[];
+  server_ids?: number[];
+  entry_server_id?: number | null;
+  exit_ids?: number[];
+  client_ids?: number[];
+  enabled?: boolean;
+}
+
+export type SettingsGroupUpdateRequest = Partial<SettingsGroupCreateRequest>;
 
 export interface ClientLinkResponse {
   url: string;
@@ -458,13 +560,33 @@ export interface ConnectionVariant {
   port: number;
   flow: string | null;
   url: string;
+  /** Последняя TCP-проба порта: true — доступен, false — заблокирован, null — не проверялся. */
+  healthy?: boolean | null;
+  delay_ms?: number | null;
+  checked_at?: string | null;
+  /** Этот профиль панель выдаёт прямо сейчас. */
+  recommended?: boolean;
+  /** Профиль, выбранный администратором для узла. */
+  preferred?: boolean;
 }
 
 export interface ClientConnection {
   server_id: number;
   server_name: string;
+  host?: string;
+  preferred_variant?: string;
+  effective_variant?: string;
+  effective_port?: number;
   variants: ConnectionVariant[];
   default_exits?: Array<{ id: number; label: string; region: string | null; health: string }>;
+  group?: {
+    id: number;
+    name: string;
+    color: string;
+    tags: string[];
+    entry_server_id: number | null;
+    exit_ids: number[];
+  } | null;
   smart: { subscription_url: string };
 }
 
@@ -483,6 +605,7 @@ export interface BackupSummary {
     servers: number;
     exits: number;
     site_rules: number;
+    settings_groups?: number;
     clients: number;
   };
   routing_applied: boolean;

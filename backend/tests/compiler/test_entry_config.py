@@ -219,7 +219,7 @@ def _expected_config(base_dir: str = "/srv/vpn/node") -> dict[str, object]:
             ],
         },
         "observatory": {
-            "subjectSelector": ["exit-", "rule-"],
+            "subjectSelector": ["exit-", "rule-", "group-", "grule-"],
             "probeUrl": "https://www.gstatic.com/generate_204",
             "probeInterval": "30s",
             "enableConcurrency": True,

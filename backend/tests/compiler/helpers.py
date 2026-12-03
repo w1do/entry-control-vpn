@@ -17,6 +17,7 @@ from app.compiler import (
     ExitNodeSpec,
     ExitOutboundSpec,
     ExitSpec,
+    GroupRouteSpec,
     RealityInboundSpec,
     RoutingSpec,
     SiteRuleSpec,
@@ -130,6 +131,7 @@ def site_rule(
     match_type: str = "domain",
     values: tuple[str, ...] = ("anthropic.com", "api.anthropic.com"),
     allowed_exit_ids: tuple[int, ...] = (1, 2),
+    group_id: int | None = None,
     enabled: bool = True,
     position: int = 0,
 ) -> SiteRuleSpec:
@@ -139,6 +141,7 @@ def site_rule(
         match_type=match_type,
         values=values,
         allowed_exit_ids=allowed_exit_ids,
+        group_id=group_id,
         enabled=enabled,
         position=position,
     )
@@ -149,6 +152,7 @@ def routing_spec(
     *,
     default_exit_ids: tuple[int, ...] = (1, 2),
     site_rules: tuple[SiteRuleSpec, ...] = (),
+    group_routes: tuple[GroupRouteSpec, ...] = (),
     enabled: bool = True,
     dns_servers: tuple[str, ...] = DEFAULT_DNS,
 ) -> RoutingSpec:
@@ -158,6 +162,7 @@ def routing_spec(
         exits=exits,
         default_exit_ids=default_exit_ids,
         site_rules=site_rules,
+        group_routes=group_routes,
         enabled=enabled,
         dns_servers=dns_servers,
     )

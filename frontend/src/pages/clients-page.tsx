@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { Ellipsis, Link2, Pencil, Plus, Trash2, Users } from "lucide-react";
+import { Ellipsis, Folder, Link2, Pencil, Plus, Trash2, Users } from "lucide-react";
 import { useState } from "react";
 import { ConnectDialog } from "@/components/clients/connect-dialog";
 import { ClientFormDialog } from "@/components/clients/client-form-dialog";
@@ -135,6 +135,7 @@ export function ClientsPage() {
               <TableHeader>
                 <TableRow>
                   <TableHead>Клиент</TableHead>
+                  <TableHead>Группа настроек</TableHead>
                   <TableHead>Статус</TableHead>
                   <TableHead>Трафик</TableHead>
                   <TableHead>Лимит</TableHead>
@@ -157,6 +158,31 @@ export function ClientsPage() {
                           {client.name}
                         </Link>
                         <div className="font-mono text-xs text-muted-foreground">{client.email_tag}</div>
+                      </TableCell>
+                      <TableCell>
+                        {client.group_name ? (
+                          <div className="space-y-1">
+                            <Link
+                              to="/groups"
+                              className="inline-flex items-center gap-1.5 text-sm font-medium hover:underline"
+                              style={{ color: client.group_color ?? undefined }}
+                            >
+                              <Folder className="size-3.5" />
+                              {client.group_name}
+                            </Link>
+                            {(client.group_tags ?? []).length > 0 ? (
+                              <div className="flex flex-wrap gap-1">
+                                {(client.group_tags ?? []).map((tag) => (
+                                  <Badge key={tag} variant="muted" className="font-normal">
+                                    {tag}
+                                  </Badge>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <Badge variant="muted">Без группы</Badge>
+                        )}
                       </TableCell>
                       <TableCell>
                         <Badge variant={status.variant}>{status.label}</Badge>

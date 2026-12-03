@@ -139,10 +139,49 @@ def _note(parts: list[str]) -> str:
     return " Примечание: " + "; ".join(unique) + "."
 
 
+def _group_decision(
+    plan: RoutingPlan, user: str | None, notes: list[str]
+) -> RouteDecision | None:
+    """Effective route for a settings-group member, if the user belongs to one."""
+    if not user:
+        return None
+    for compiled in plan.group_routes:
+        if user not in compiled.spec.emails:
+            continue
+        name = compiled.spec.name
+        group_id = compiled.spec.id
+        if compiled.available_exit_ids:
+            return RouteDecision(
+                kind="group",
+                rule_id=None,
+                exit_ids=compiled.available_exit_ids,
+                compiled_rule=copy_rule(compiled.rule),
+                explanation=(
+                    f"Клиент {user} входит в группу {name!r} (id={group_id}): "
+                    f"маршрут по умолчанию через {_labels(plan, compiled.available_exit_ids)} "
+                    f"(balancer bal-group-{group_id}, leastPing, fallback block)."
+                    + _note(notes)
+                ),
+            )
+        return RouteDecision(
+            kind="block",
+            rule_id=None,
+            exit_ids=(),
+            compiled_rule=copy_rule(compiled.rule),
+            explanation=(
+                f"Клиент {user} входит в группу {name!r} (id={group_id}), но ни один "
+                "выход группы не включён - блокировка (fail-closed)."
+                + _note(notes)
+            ),
+        )
+    return None
+
+
 def _match_ip(
     ip: ipaddress.IPv4Address | ipaddress.IPv6Address,
     plan: RoutingPlan,
     geoip_path: str | os.PathLike[str] | None,
+    user: str | None = None,
 ) -> RouteDecision:
     if _is_private_ip(ip):
         return RouteDecision(
@@ -161,9 +200,13 @@ def _match_ip(
             compiled_rule=copy_rule(RU_IP_RULE),
             explanation=f"IP {ip} входит в geoip:ru - {_RU_DIRECT_IP}.",
         )
-    note = ""
+    notes: list[str] = []
     if matcher is None:
-        note = _note(["geodata недоступна, принадлежность IP к geoip:ru не проверена"])
+        notes.append("geodata недоступна, принадлежность IP к geoip:ru не проверена")
+    group_decision = _group_decision(plan, user, notes)
+    if group_decision is not None:
+        return group_decision
+    note = _note(notes)
     if plan.default_exit_ids:
         return RouteDecision(
             kind="default",
@@ -188,9 +231,19 @@ def _match_domain(
     host: str,
     plan: RoutingPlan,
     geosite_path: str | os.PathLike[str] | None,
+    user: str | None = None,
 ) -> RouteDecision:
     notes: list[str] = []
-    for compiled in plan.site_rules:
+    active_group_id = None
+    if user:
+        for group in plan.group_routes:
+            if user in group.spec.emails:
+                active_group_id = group.spec.id
+                break
+    rules = list(plan.group_site_rules) if active_group_id is not None else []
+    rules = [compiled for compiled in rules if compiled.spec.group_id == active_group_id]
+    rules.extend(plan.site_rules)
+    for compiled in rules:
         matched, missing = _site_rule_matches(compiled.spec, host, geosite_path)
         if missing:
             notes.append("часть geosite-правил не проверена: geodata недоступна")
@@ -205,9 +258,21 @@ def _match_domain(
                 exit_ids=compiled.available_exit_ids,
                 compiled_rule=copy_rule(compiled.rule),
                 explanation=(
-                    f"Правило {name!r} (id={rule_id}) совпало: домен {host} разрешён только "
+                    f"Правило {name!r} (id={rule_id}) совпало"
+                    + (
+                        f" для группы id={compiled.spec.group_id}"
+                        if compiled.spec.group_id is not None
+                        else ""
+                    )
+                    + f": домен {host} разрешён только "
                     f"через {_labels(plan, compiled.available_exit_ids)} "
-                    f"(balancer bal-rule-{rule_id}, leastPing, fallback block)."
+                    f"(balancer "
+                    + (
+                        f"bal-grule-{rule_id}"
+                        if compiled.spec.group_id is not None
+                        else f"bal-rule-{rule_id}"
+                    )
+                    + ", leastPing, fallback block)."
                 ),
             )
         return RouteDecision(
@@ -246,6 +311,10 @@ def _match_domain(
     if ru_matcher is None:
         notes.append("тег geosite:category-ru не проверен: geodata недоступна")
 
+    group_decision = _group_decision(plan, user, notes)
+    if group_decision is not None:
+        return group_decision
+
     if plan.default_exit_ids:
         return RouteDecision(
             kind="default",
@@ -276,6 +345,7 @@ def match_route(
     *,
     geosite_path: str | os.PathLike[str] | None = None,
     geoip_path: str | os.PathLike[str] | None = None,
+    user: str | None = None,
 ) -> RouteDecision:
     """Decide where a domain/IP would go under the given routing profile."""
     host, ip = _normalize_target(domain)
@@ -306,5 +376,5 @@ def match_route(
             explanation=f"Профиль маршрутизации невалиден ({exc}) - блокировка (fail-closed).",
         )
     if ip is not None:
-        return _match_ip(ip, plan, geoip_path)
-    return _match_domain(host, plan, geosite_path)
+        return _match_ip(ip, plan, geoip_path, user)
+    return _match_domain(host, plan, geosite_path, user)

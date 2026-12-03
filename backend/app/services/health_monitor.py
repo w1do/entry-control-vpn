@@ -25,10 +25,12 @@ from app.core.timeutils import ensure_utc, utcnow
 from app.models.ops import Incident
 from app.models.routing import Exit, SiteRule
 from app.models.servers import Server
+from app.services.entry_health import blocked_variants, health_map, pick_variant
 
 SERVER_OFFLINE_KIND = "server_offline"
 EXIT_DOWN_KIND = "exit_down"
-INCIDENT_KINDS = (SERVER_OFFLINE_KIND, EXIT_DOWN_KIND)
+ENTRY_PORT_DOWN_KIND = "entry_port_down"
+INCIDENT_KINDS = (SERVER_OFFLINE_KIND, EXIT_DOWN_KIND, ENTRY_PORT_DOWN_KIND)
 
 
 def _active_incidents(rows: list[Incident]) -> dict[str, Incident]:
@@ -128,6 +130,46 @@ async def run_health_monitor(
             if incident is not None and incident.kind == SERVER_OFFLINE_KIND:
                 _resolve(incident, moment)
                 resolved += 1
+
+    # Entry ports: a single blocked IP:port is not a dead node, but every link on
+    # that port stops connecting from the affected network.  The panel switches
+    # such clients to a reachable variant and raises a warning here.
+    blocked_subjects: set[str] = set()
+    for server in servers:
+        if not server.is_entry:
+            continue
+        subject = f"server:{server.id}:entry"
+        measured = health_map(server)
+        dead = blocked_variants(server, health=measured)
+        if not dead:
+            continue
+        fallback = pick_variant(server, health=measured)
+        details = {
+            "server_id": server.id,
+            "name": server.name,
+            "host": server.host,
+            "blocked": [{"id": variant.id, "port": variant.port} for variant in dead],
+            "fallback": {
+                "id": fallback.id,
+                "label": fallback.label,
+                "port": fallback.port,
+            },
+        }
+        blocked_subjects.add(subject)
+        if _ensure_incident(
+            session,
+            active,
+            kind=ENTRY_PORT_DOWN_KIND,
+            subject=subject,
+            severity="warning",
+            details=details,
+            now=moment,
+        ):
+            created += 1
+    for subject, incident in list(active.items()):
+        if incident.kind == ENTRY_PORT_DOWN_KIND and subject not in blocked_subjects:
+            _resolve(incident, moment)
+            resolved += 1
 
     exits = list((await session.scalars(select(Exit))).all())
     rules = list(

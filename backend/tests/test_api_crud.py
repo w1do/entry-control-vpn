@@ -186,3 +186,124 @@ def test_sites_exits_and_routing(seeded_client) -> None:
     revisions = seeded_client.get("/api/v1/routing/revisions")
     assert revisions.status_code == 200
     assert revisions.json()[0]["status"] in {"pending", "applied"}
+
+
+def test_settings_group_scopes_client_route_and_folder(seeded_client) -> None:
+    exit_response = seeded_client.post(
+        "/api/v1/exits",
+        json={
+            "kind": "external",
+            "label": "us-res-1",
+            "region": "US",
+            "endpoint_host": "198.51.100.40",
+            "endpoint_port": 3128,
+            "protocol": "http",
+            "username": "user",
+            "password": "pass",
+        },
+    )
+    assert exit_response.status_code == 201, exit_response.text
+    exit_id = exit_response.json()["id"]
+
+    client_response = seeded_client.post("/api/v1/clients", json={"name": "Дмитрий"})
+    assert client_response.status_code == 201, client_response.text
+    client_id = client_response.json()["id"]
+    client_email = client_response.json()["email_tag"]
+
+    group_response = seeded_client.post(
+        "/api/v1/groups",
+        json={
+            "name": "Клиент Дмитрий",
+            "description": "NL -> US",
+            "tags": ["vip", "США"],
+            "exit_ids": [exit_id],
+            "client_ids": [client_id],
+        },
+    )
+    assert group_response.status_code == 201, group_response.text
+    group = group_response.json()
+    assert group["name"] == "Клиент Дмитрий"
+    assert group["tags"] == ["vip", "США"]
+    assert group["exit_ids"] == [exit_id]
+    assert [member["id"] for member in group["clients"]] == [client_id]
+
+    listed_client = seeded_client.get(f"/api/v1/clients/{client_id}").json()
+    assert listed_client["group_name"] == "Клиент Дмитрий"
+    assert listed_client["group_tags"] == ["vip", "США"]
+
+    profile = seeded_client.put(
+        "/api/v1/routing/profile", json={"default_exit_ids": [exit_id], "enabled": True}
+    )
+    assert profile.status_code == 200, profile.text
+
+    checked = seeded_client.post(
+        "/api/v1/routing/check", json={"domain": "example.com", "client_id": client_id}
+    )
+    assert checked.status_code == 200, checked.text
+    assert checked.json()["kind"] == "group"
+    assert checked.json()["exit_ids"] == [exit_id]
+
+    apply_response = seeded_client.post("/api/v1/routing/apply")
+    assert apply_response.status_code == 200, apply_response.text
+    revision_id = apply_response.json()["revision_id"]
+    revision = seeded_client.get(f"/api/v1/routing/revisions/{revision_id}").json()
+    config = next(iter(revision["configs"].values()))
+    group_rules = [rule for rule in config["routing"]["rules"] if rule.get("user")]
+    assert group_rules == [
+        {
+            "type": "field",
+            "user": [client_email],
+            "balancerTag": f"bal-group-{group['id']}",
+        }
+    ]
+
+    group_site = seeded_client.post(
+        "/api/v1/sites",
+        json={
+            "name": "Claude group",
+            "match_type": "domain",
+            "values": ["claude.ai"],
+            "allowed_exit_ids": [exit_id],
+            "group_id": group["id"],
+        },
+    )
+    assert group_site.status_code == 201, group_site.text
+    assert group_site.json()["group_id"] == group["id"]
+
+    group_sites = seeded_client.get(f"/api/v1/sites?group_id={group['id']}")
+    assert group_sites.status_code == 200
+    assert [rule["name"] for rule in group_sites.json()] == ["Claude group"]
+
+    apply_with_site = seeded_client.post("/api/v1/routing/apply")
+    assert apply_with_site.status_code == 200, apply_with_site.text
+    revision_with_site = seeded_client.get(
+        f"/api/v1/routing/revisions/{apply_with_site.json()['revision_id']}"
+    ).json()
+    config_with_site = next(iter(revision_with_site["configs"].values()))
+    group_site_rules = [
+        rule
+        for rule in config_with_site["routing"]["rules"]
+        if rule.get("user") and rule.get("domain")
+    ]
+    assert group_site_rules == [
+        {
+            "type": "field",
+            "domain": ["domain:claude.ai"],
+            "user": [client_email],
+            "balancerTag": "bal-grule-" + str(group_site.json()["id"]),
+        }
+    ]
+
+    blocked_delete = seeded_client.delete(f"/api/v1/exits/{exit_id}")
+    assert blocked_delete.status_code == 409
+    assert blocked_delete.json()["error"]["code"] == "exit_in_use"
+
+    cleared = seeded_client.patch(
+        f"/api/v1/groups/{group['id']}", json={"client_ids": []}
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["clients"] == []
+    assert seeded_client.get(f"/api/v1/clients/{client_id}").json()["group_name"] is None
+
+    deleted = seeded_client.delete(f"/api/v1/groups/{group['id']}")
+    assert deleted.status_code == 204

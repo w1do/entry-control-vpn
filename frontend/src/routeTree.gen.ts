@@ -14,6 +14,7 @@ import { Route as AppRouteImport } from "./routes/_app"
 import { Route as LoginRouteImport } from "./routes/login"
 import { Route as AppDashboardRouteImport } from "./routes/_app/dashboard"
 import { Route as AppExitsRouteImport } from "./routes/_app/exits"
+import { Route as AppGroupsRouteImport } from "./routes/_app/groups"
 import { Route as AppSettingsRouteImport } from "./routes/_app/settings"
 import { Route as AppSitesRouteImport } from "./routes/_app/sites"
 import { Route as AppClientsIndexRouteImport } from "./routes/_app/clients/index"
@@ -44,6 +45,11 @@ const AppDashboardRoute = AppDashboardRouteImport.update({
 const AppExitsRoute = AppExitsRouteImport.update({
   id: "/exits",
   path: "/exits",
+  getParentRoute: () => AppRoute,
+} as any)
+const AppGroupsRoute = AppGroupsRouteImport.update({
+  id: "/groups",
+  path: "/groups",
   getParentRoute: () => AppRoute,
 } as any)
 const AppSettingsRoute = AppSettingsRouteImport.update({
@@ -87,6 +93,7 @@ export interface FileRoutesByFullPath {
   "/login": typeof LoginRoute
   "/dashboard": typeof AppDashboardRoute
   "/exits": typeof AppExitsRoute
+  "/groups": typeof AppGroupsRoute
   "/settings": typeof AppSettingsRoute
   "/sites": typeof AppSitesRoute
   "/clients/$clientId": typeof AppClientsClientIdRoute
@@ -100,6 +107,7 @@ export interface FileRoutesByTo {
   "/login": typeof LoginRoute
   "/dashboard": typeof AppDashboardRoute
   "/exits": typeof AppExitsRoute
+  "/groups": typeof AppGroupsRoute
   "/settings": typeof AppSettingsRoute
   "/sites": typeof AppSitesRoute
   "/clients/$clientId": typeof AppClientsClientIdRoute
@@ -115,6 +123,7 @@ export interface FileRoutesById {
   "/login": typeof LoginRoute
   "/_app/dashboard": typeof AppDashboardRoute
   "/_app/exits": typeof AppExitsRoute
+  "/_app/groups": typeof AppGroupsRoute
   "/_app/settings": typeof AppSettingsRoute
   "/_app/sites": typeof AppSitesRoute
   "/_app/clients/$clientId": typeof AppClientsClientIdRoute
@@ -130,6 +139,7 @@ export interface FileRouteTypes {
     | "/login"
     | "/dashboard"
     | "/exits"
+    | "/groups"
     | "/settings"
     | "/sites"
     | "/clients/$clientId"
@@ -143,6 +153,7 @@ export interface FileRouteTypes {
     | "/login"
     | "/dashboard"
     | "/exits"
+    | "/groups"
     | "/settings"
     | "/sites"
     | "/clients/$clientId"
@@ -157,6 +168,7 @@ export interface FileRouteTypes {
     | "/login"
     | "/_app/dashboard"
     | "/_app/exits"
+    | "/_app/groups"
     | "/_app/settings"
     | "/_app/sites"
     | "/_app/clients/$clientId"
@@ -207,6 +219,13 @@ declare module "@tanstack/react-router" {
       path: "/exits"
       fullPath: "/exits"
       preLoaderRoute: typeof AppExitsRouteImport
+      parentRoute: typeof AppRoute
+    }
+    "/_app/groups": {
+      id: "/_app/groups"
+      path: "/groups"
+      fullPath: "/groups"
+      preLoaderRoute: typeof AppGroupsRouteImport
       parentRoute: typeof AppRoute
     }
     "/_app/settings": {
@@ -264,6 +283,7 @@ declare module "@tanstack/react-router" {
 interface AppRouteChildren {
   AppDashboardRoute: typeof AppDashboardRoute
   AppExitsRoute: typeof AppExitsRoute
+  AppGroupsRoute: typeof AppGroupsRoute
   AppSettingsRoute: typeof AppSettingsRoute
   AppSitesRoute: typeof AppSitesRoute
   AppClientsClientIdRoute: typeof AppClientsClientIdRoute
@@ -276,6 +296,7 @@ interface AppRouteChildren {
 const AppRouteChildren: AppRouteChildren = {
   AppDashboardRoute: AppDashboardRoute,
   AppExitsRoute: AppExitsRoute,
+  AppGroupsRoute: AppGroupsRoute,
   AppSettingsRoute: AppSettingsRoute,
   AppSitesRoute: AppSitesRoute,
   AppClientsClientIdRoute: AppClientsClientIdRoute,

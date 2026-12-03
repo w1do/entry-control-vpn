@@ -74,12 +74,28 @@ class SiteRuleSpec:
     match_type: str  # domain|wildcard|regexp|geosite
     values: tuple[str, ...]
     allowed_exit_ids: tuple[int, ...]  # order = priority
+    group_id: int | None = None  # None = global rule
     enabled: bool = True
     position: int = 0
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "values", _as_tuple(self.values))
         object.__setattr__(self, "allowed_exit_ids", _as_tuple(self.allowed_exit_ids))
+
+
+@dataclass(frozen=True)
+class GroupRouteSpec:
+    """A settings-group route: member client emails -> ordered exit chain."""
+
+    id: int
+    name: str
+    emails: tuple[str, ...]
+    exit_ids: tuple[int, ...]
+    enabled: bool = True
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "emails", _as_tuple(self.emails))
+        object.__setattr__(self, "exit_ids", _as_tuple(self.exit_ids))
 
 
 @dataclass(frozen=True)
@@ -136,6 +152,7 @@ class RoutingSpec:
     exits: tuple[ExitSpec, ...]
     default_exit_ids: tuple[int, ...]
     site_rules: tuple[SiteRuleSpec, ...]
+    group_routes: tuple[GroupRouteSpec, ...] = ()
     enabled: bool = True
     dns_servers: tuple[str, ...] = (
         "https://1.1.1.1/dns-query",
@@ -146,6 +163,7 @@ class RoutingSpec:
         object.__setattr__(self, "exits", _as_tuple(self.exits))
         object.__setattr__(self, "default_exit_ids", _as_tuple(self.default_exit_ids))
         object.__setattr__(self, "site_rules", _as_tuple(self.site_rules))
+        object.__setattr__(self, "group_routes", _as_tuple(self.group_routes))
         object.__setattr__(self, "dns_servers", _as_tuple(self.dns_servers))
 
 

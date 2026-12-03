@@ -59,6 +59,7 @@ import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/api-error";
 import type { RouteCheckResult, SiteMatchType, SitePreset, SiteRule } from "@/lib/api-types";
 import {
+  clientsQuery,
   computeRoutingStatus,
   exitsQuery,
   presetsQuery,
@@ -73,6 +74,7 @@ import { cn, matchTypeLabel, regionLabel } from "@/lib/utils";
 const ROUTE_KIND_LABELS: Record<string, { label: string; variant: "success" | "default" | "warning" | "destructive" | "muted" }> = {
   ru_direct: { label: "RU → direct", variant: "success" },
   site_rule: { label: "Правило сайта", variant: "default" },
+  group: { label: "Группа клиента", variant: "default" },
   default: { label: "Выход по умолчанию", variant: "warning" },
   block: { label: "Блокировка", variant: "destructive" },
 };
@@ -378,9 +380,12 @@ function AllowlistDialog({ rule, onOpenChange, exits, onSaved }: AllowlistDialog
 
 function RouteCheckCard() {
   const [domain, setDomain] = useState("");
+  const [clientId, setClientId] = useState("all");
   const [result, setResult] = useState<RouteCheckResult | null>(null);
+  const clients = useQuery(clientsQuery);
   const check = useMutation({
-    mutationFn: (value: string) => api.routing.check(value),
+    mutationFn: (value: string) =>
+      api.routing.check(value, clientId === "all" ? undefined : Number(clientId)),
     onSuccess: (data) => setResult(data),
     onError: () => setResult(null),
   });
@@ -413,6 +418,20 @@ function RouteCheckCard() {
             aria-label="Домен для проверки"
             className="sm:flex-1"
           />
+          <Select value={clientId} onValueChange={setClientId}>
+            <SelectTrigger className="sm:w-56" aria-label="Проверить для клиента">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">Все клиенты (global default)</SelectItem>
+              {(clients.data ?? []).map((client) => (
+                <SelectItem key={client.id} value={String(client.id)}>
+                  {client.name}
+                  {client.group_name ? ` · ${client.group_name}` : ""}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Button type="submit" variant="outline" disabled={check.isPending || !domain.trim()}>
             {check.isPending ? <Loader2 className="animate-spin" /> : <Search />}
             Проверить
@@ -864,7 +883,18 @@ export function SitesPage() {
                       return (
                         <TableRow key={rule.id}>
                           <TableCell>
-                            <div className="font-medium">{rule.name}</div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium">{rule.name}</span>
+                              {rule.group_name ? (
+                                <Badge variant="secondary" className="font-normal">
+                                  группа: {rule.group_name}
+                                </Badge>
+                              ) : (
+                                <Badge variant="muted" className="font-normal">
+                                  глобально
+                                </Badge>
+                              )}
+                            </div>
                             <div className="text-xs text-muted-foreground">
                               {matchTypeLabel(rule.match_type)}
                               {rule.preset_key ? ` · пресет ${rule.preset_key}` : ""}

@@ -32,6 +32,12 @@ class Server(Base):
     last_seen_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), default=None)
     degraded_reason: Mapped[str | None] = mapped_column(String(255), default=None)
     revision_id: Mapped[int | None] = mapped_column(Integer, default=None)
+    # Preferred client transport variant (app.compiler.transports.VARIANTS). Links,
+    # QRs and subscriptions use it while its port is reachable from the panel.
+    preferred_variant: Mapped[str] = mapped_column(String(32), default="tcp-vision")
+    # Last TCP probe of every entry transport port:
+    # {"<variant id>": {"port": int, "ok": bool, "delay_ms": int|None, "checked_at": iso}}
+    entry_health_json: Mapped[dict | None] = mapped_column(JSON, default=None)
     base_dir: Mapped[str] = mapped_column(String(255), default="/root/config/vpn")
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)

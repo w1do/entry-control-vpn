@@ -4,6 +4,7 @@ import { Eye, EyeOff, KeyRound, Loader2, LockKeyhole, Mail, ShieldCheck } from "
 import { useState, type FormEvent } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { api, isMockMode, setCsrfToken } from "@/lib/api";
@@ -12,19 +13,56 @@ import { meQuery, queryKeys } from "@/lib/queries";
 import { applyInitialTheme, useTheme } from "@/lib/theme";
 import { Moon, Sun } from "lucide-react";
 
+const SAVED_LOGIN_KEY = "vpn-panel-remembered-login";
+
+interface SavedLogin {
+  email: string;
+  password: string;
+}
+
+function readSavedLogin(): SavedLogin | null {
+  try {
+    const raw = window.localStorage.getItem(SAVED_LOGIN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedLogin>;
+    if (typeof parsed.email !== "string" || typeof parsed.password !== "string") return null;
+    return { email: parsed.email, password: parsed.password };
+  } catch {
+    return null;
+  }
+}
+
 export function LoginPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const search = useSearch({ from: "/login" });
   const { resolved, toggleTheme } = useTheme();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
+  const [savedLogin, setSavedLogin] = useState<SavedLogin | null>(() => readSavedLogin());
+  const [email, setEmail] = useState(() => readSavedLogin()?.email ?? "");
+  const [password, setPassword] = useState(() => readSavedLogin()?.password ?? "");
+  const [remember, setRemember] = useState(() => Boolean(readSavedLogin()));
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const login = useMutation({
     mutationFn: () => api.auth.login(email.trim(), password),
     onSuccess: async (data) => {
+      if (remember) {
+        const saved: SavedLogin = { email: email.trim(), password };
+        try {
+          window.localStorage.setItem(SAVED_LOGIN_KEY, JSON.stringify(saved));
+          setSavedLogin(saved);
+        } catch {
+          // localStorage может быть недоступен в приватном режиме
+        }
+      } else {
+        try {
+          window.localStorage.removeItem(SAVED_LOGIN_KEY);
+        } catch {
+          // ignore
+        }
+        setSavedLogin(null);
+      }
       setCsrfToken(data.csrf_token);
       queryClient.setQueryData(queryKeys.me, {
         email: data.user.email,
@@ -143,7 +181,7 @@ export function LoginPage() {
                   className="pl-9"
                   value={email}
                   onChange={(event) => setEmail(event.target.value)}
-                  autoFocus
+                  autoFocus={!savedLogin}
                 />
               </div>
             </div>
@@ -159,6 +197,7 @@ export function LoginPage() {
                   className="px-9"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
+                  autoFocus={Boolean(savedLogin)}
                 />
                 <button
                   type="button"
@@ -169,6 +208,35 @@ export function LoginPage() {
                   {showPassword ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                 </button>
               </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
+                <Checkbox
+                  checked={remember}
+                  onCheckedChange={(checked) => setRemember(checked === true)}
+                  aria-label="Запомнить логин и пароль"
+                />
+                Запомнить вход
+              </label>
+              {savedLogin ? (
+                <button
+                  type="button"
+                  className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                  onClick={() => {
+                    try {
+                      window.localStorage.removeItem(SAVED_LOGIN_KEY);
+                    } catch {
+                      // ignore
+                    }
+                    setSavedLogin(null);
+                    setRemember(false);
+                    setPassword("");
+                  }}
+                >
+                  Забыть сохранённый пароль
+                </button>
+              ) : null}
             </div>
 
             {error ? (

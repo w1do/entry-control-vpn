@@ -40,6 +40,44 @@ class Exit(Base):
         return self.enabled and self.health == "up"
 
 
+class SettingsGroup(Base):
+    """A folder of client settings: one entry -> ordered exit chain + member clients.
+
+    The group is both an organisational unit (folder/tags in the UI) and a
+    routing unit: clients assigned to the group reach the internet through the
+    group's exit chain instead of the global default exit.
+    """
+
+    __tablename__ = "settings_groups"
+    __table_args__ = (Index("ix_settings_groups_entry_server_id", "entry_server_id"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), unique=True, index=True)
+    description: Mapped[str | None] = mapped_column(Text, default=None)
+    color: Mapped[str] = mapped_column(String(16), default="#6366f1")
+    tags_json: Mapped[list] = mapped_column(JSON, default=list)
+    server_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    entry_server_id: Mapped[int | None] = mapped_column(
+        ForeignKey("servers.id", ondelete="SET NULL"), default=None
+    )
+    exit_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow, onupdate=utcnow)
+
+    @property
+    def server_ids(self) -> list[int]:
+        return [int(x) for x in (self.server_ids_json or [])]
+
+    @property
+    def exit_ids(self) -> list[int]:
+        return [int(x) for x in (self.exit_ids_json or [])]
+
+    @property
+    def tags(self) -> list[str]:
+        return [str(x) for x in (self.tags_json or [])]
+
+
 class Client(Base):
     __tablename__ = "clients"
 
@@ -49,6 +87,9 @@ class Client(Base):
     email_tag: Mapped[str] = mapped_column(String(255), unique=True, index=True)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     traffic_limit_bytes: Mapped[int | None] = mapped_column(Integer, default=None)
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("settings_groups.id", ondelete="SET NULL"), default=None, index=True
+    )
     sub_token: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     created_at: Mapped[datetime] = mapped_column(UTCDateTime(), default=utcnow)
 
@@ -62,6 +103,9 @@ class SiteRule(Base):
     match_type: Mapped[str] = mapped_column(String(16), default="domain")
     values_json: Mapped[list] = mapped_column(JSON, default=list)
     allowed_exit_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("settings_groups.id", ondelete="CASCADE"), default=None, index=True
+    )
     preset_key: Mapped[str | None] = mapped_column(String(64), default=None)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     position: Mapped[int] = mapped_column(Integer, default=0)

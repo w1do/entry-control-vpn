@@ -8,14 +8,18 @@ and design.md section 6:
    bal-rule-<id> with the allowlist, or block when no allowed exit is enabled;
 3. geosite:category-ru -> direct (locked);
 4. geoip:ru -> direct;
-5. catch-all tcp,udp -> balancer bal-default when default exits are available,
+5. one rule per enabled settings group (after RU-direct): clients of the group
+   (matched by Xray user email) -> balancer bal-group-<id> over the group's
+   exit chain, or block when the chain has no enabled exit;
+6. catch-all tcp,udp -> balancer bal-default when default exits are available,
    otherwise block;
-6. final catch-all tcp,udp -> block.
+7. final catch-all tcp,udp -> block.
 
 Outbound tags are fixed: default exits are exit-<label>, exits inside site
-rules are rule-<rule_id>-<label>.  Balancers use prefix selectors
-(exit- / rule-<id>-) with fallbackTag block, so a balancer can never fall
-through to direct or to a different exit group.
+rules are rule-<rule_id>-<label>, exits inside a settings group are
+group-<group_id>-<label>.  Balancers use prefix selectors
+(exit- / rule-<id>- / group-<id>-) with fallbackTag block, so a balancer can
+never fall through to direct or to a different exit group.
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .types import CompileError, ExitSpec, RoutingSpec, SiteRuleSpec
+from .types import CompileError, ExitSpec, GroupRouteSpec, RoutingSpec, SiteRuleSpec
 
 EXIT_LABEL_RE = re.compile(r"^[a-z0-9-]{1,24}$")
 MATCH_TYPES = ("domain", "wildcard", "regexp", "geosite")
@@ -75,6 +79,15 @@ class CompiledSiteRule:
 
 
 @dataclass(frozen=True)
+class CompiledGroupRoute:
+    """A settings-group route compiled to its Xray user rule plus usable exits."""
+
+    spec: GroupRouteSpec
+    rule: dict[str, Any]
+    available_exit_ids: tuple[int, ...]
+
+
+@dataclass(frozen=True)
 class RoutingPlan:
     """Everything the entry config needs from the routing profile."""
 
@@ -82,6 +95,8 @@ class RoutingPlan:
     rules: tuple[dict[str, Any], ...] = ()
     balancers: tuple[dict[str, Any], ...] = ()
     site_rules: tuple[CompiledSiteRule, ...] = ()
+    group_site_rules: tuple[CompiledSiteRule, ...] = ()
+    group_routes: tuple[CompiledGroupRoute, ...] = ()
     default_exit_ids: tuple[int, ...] = ()
     exit_labels: dict[int, str] = field(default_factory=dict)
 
@@ -266,8 +281,11 @@ def compile_outbound(exit_spec: ExitSpec, tag: str) -> dict[str, Any]:
     return result
 
 
-def _sorted_enabled_rules(routing: RoutingSpec) -> list[SiteRuleSpec]:
-    rules = [rule for rule in routing.site_rules if rule.enabled]
+def _enabled_site_rules(routing: RoutingSpec, *, group_id: int | None) -> list[SiteRuleSpec]:
+    rules = [
+        rule for rule in routing.site_rules
+        if rule.enabled and rule.group_id == group_id
+    ]
     rules.sort(key=lambda rule: (rule.position, rule.id))
     seen_ids: set[int] = set()
     for rule in rules:
@@ -306,38 +324,122 @@ def build_plan(routing: RoutingSpec) -> RoutingPlan:
         default_ids.append(exit_id)
         add_outbound(exit_spec, f"exit-{exit_spec.label}")
 
-    compiled_rules: list[CompiledSiteRule] = []
     balancers: list[dict[str, Any]] = []
     rules: list[dict[str, Any]] = [copy_rule(PRIVATE_IP_RULE)]
-    for site_rule in _sorted_enabled_rules(routing):
+
+    def compile_site_rule(
+        site_rule: SiteRuleSpec,
+        *,
+        bal_prefix: str,
+        out_prefix: str,
+        extra: dict[str, Any] | None = None,
+    ) -> CompiledSiteRule:
         domain_values = compile_domain_values(site_rule)
         usable = available_exit_ids(site_rule.allowed_exit_ids, index)
         rule: dict[str, Any] = {"type": "field", "domain": domain_values}
+        if extra:
+            rule.update(extra)
         if usable:
-            tag = f"bal-rule-{site_rule.id}"
+            tag = f"{bal_prefix}-{site_rule.id}"
             rule["balancerTag"] = tag
             balancers.append(
                 {
                     "tag": tag,
-                    "selector": [f"rule-{site_rule.id}-"],
+                    "selector": [f"{out_prefix}-{site_rule.id}-"],
                     "strategy": {"type": "leastPing"},
                     "fallbackTag": BLOCK_TAG,
                 }
             )
             for exit_id in usable:
                 exit_spec = index[exit_id]
-                add_outbound(exit_spec, f"rule-{site_rule.id}-{exit_spec.label}")
+                add_outbound(exit_spec, f"{out_prefix}-{site_rule.id}-{exit_spec.label}")
         else:
             # Fail-closed: the rule stays in the config but sends matched traffic
             # to the blackhole instead of falling through to the default exit.
             rule["outboundTag"] = BLOCK_TAG
-        compiled_rules.append(
-            CompiledSiteRule(spec=site_rule, rule=rule, available_exit_ids=usable)
+        return CompiledSiteRule(spec=site_rule, rule=rule, available_exit_ids=usable)
+
+    # Group membership is resolved before the rules: a group-specific site rule
+    # must match only the emails of its own group (Xray ANDs user and domain).
+    ordered_groups = sorted(
+        (item for item in routing.group_routes if item.enabled), key=lambda item: item.id
+    )
+    group_emails: dict[int, tuple[str, ...]] = {}
+    seen_group_emails: dict[str, int] = {}
+    for group in ordered_groups:
+        emails: list[str] = []
+        for raw_email in group.emails:
+            email = str(raw_email).strip()
+            if not email:
+                continue
+            if email in seen_group_emails:
+                raise CompileError(
+                    f"client email {email!r} is assigned to more than one settings group "
+                    f"({seen_group_emails[email]} and {group.id})"
+                )
+            seen_group_emails[email] = group.id
+            emails.append(email)
+        if emails:
+            group_emails[group.id] = tuple(emails)
+
+    compiled_group_rules: list[CompiledSiteRule] = []
+    for group in ordered_groups:
+        emails = group_emails.get(group.id)
+        if not emails:
+            continue
+        for site_rule in _enabled_site_rules(routing, group_id=group.id):
+            compiled = compile_site_rule(
+                site_rule,
+                bal_prefix="bal-grule",
+                out_prefix="grule",
+                extra={"user": list(emails)},
+            )
+            compiled_group_rules.append(compiled)
+            rules.append(compiled.rule)
+
+    compiled_rules: list[CompiledSiteRule] = []
+
+    for site_rule in _enabled_site_rules(routing, group_id=None):
+        compiled = compile_site_rule(
+            site_rule, bal_prefix="bal-rule", out_prefix="rule"
         )
-        rules.append(rule)
+        compiled_rules.append(compiled)
+        rules.append(compiled.rule)
 
     rules.append(copy_rule(RU_DOMAIN_RULE))
     rules.append(copy_rule(RU_IP_RULE))
+
+    compiled_groups: list[CompiledGroupRoute] = []
+    for group in ordered_groups:
+        emails = group_emails.get(group.id)
+        if not emails:
+            # An empty folder has no traffic of its own; nothing to route.
+            continue
+        usable = available_exit_ids(group.exit_ids, index)
+        rule: dict[str, Any] = {"type": "field", "user": list(emails)}
+        if usable:
+            tag = f"bal-group-{group.id}"
+            rule["balancerTag"] = tag
+            balancers.append(
+                {
+                    "tag": tag,
+                    "selector": [f"group-{group.id}-"],
+                    "strategy": {"type": "leastPing"},
+                    "fallbackTag": BLOCK_TAG,
+                }
+            )
+            for exit_id in usable:
+                exit_spec = index[exit_id]
+                add_outbound(exit_spec, f"group-{group.id}-{exit_spec.label}")
+        else:
+            # Fail-closed: a group without a usable exit must not fall through
+            # to the global default exit.
+            rule["outboundTag"] = BLOCK_TAG
+        compiled_groups.append(
+            CompiledGroupRoute(spec=group, rule=rule, available_exit_ids=usable)
+        )
+        rules.append(rule)
+
     if default_ids:
         rules.append(copy_rule(DEFAULT_BALANCER_RULE))
         balancers.append(
@@ -358,6 +460,8 @@ def build_plan(routing: RoutingSpec) -> RoutingPlan:
         rules=tuple(rules),
         balancers=tuple(balancers),
         site_rules=tuple(compiled_rules),
+        group_site_rules=tuple(compiled_group_rules),
+        group_routes=tuple(compiled_groups),
         default_exit_ids=tuple(default_ids),
         exit_labels=labels,
     )

@@ -59,7 +59,18 @@ VARIANTS: tuple[TransportVariant, ...] = (
 MAIN_VARIANT = VARIANTS[0]
 EXTRA_VARIANTS: tuple[TransportVariant, ...] = tuple(v for v in VARIANTS if v.id != MAIN_VARIANT.id)
 VARIANT_PORTS: tuple[int, ...] = (443, 18443, *(v.port for v in EXTRA_VARIANTS))
+TCP_VARIANTS: tuple[TransportVariant, ...] = tuple(v for v in VARIANTS if v.network == "tcp")
+
+# Order used when the preferred variant is unreachable from the panel's vantage:
+# XHTTP hides better under DPI, plain TCP is the most compatible fallback and
+# gRPC stays as the legacy last resort.
+FALLBACK_ORDER: tuple[str, ...] = ("xhttp", "tcp", "grpc", "tcp-vision")
 
 
-def variant_by_id(variant_id: str) -> TransportVariant | None:
+def variant_by_id(variant_id: str | None) -> TransportVariant | None:
     return next((v for v in VARIANTS if v.id == variant_id), None)
+
+
+def variant_or_main(variant_id: str | None) -> TransportVariant:
+    """Resolve a stored variant id, falling back to the main (TCP + Vision) profile."""
+    return variant_by_id(variant_id) or MAIN_VARIANT

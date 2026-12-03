@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import {
   ArrowLeft,
+  Folder,
   Link2,
   Loader2,
   Pencil,
@@ -93,7 +94,9 @@ export function ClientDetailPage() {
   const limitPercent = limit ? percent(usedTotal, limit) : 0;
   const limitReached = Boolean(limit && usedTotal >= limit);
   const entryNodes = (servers.data ?? []).filter(
-    (server) => server.roles === "entry" || server.roles === "both",
+    (server) =>
+      (server.roles === "entry" || server.roles === "both") &&
+      (!data?.group_entry_server_id || server.id === data.group_entry_server_id),
   );
 
   return (
@@ -281,12 +284,59 @@ export function ClientDetailPage() {
                   </CardContent>
                 </Card>
 
+                <Card>
+                  <CardHeader>
+                    <CardTitle className="flex items-center gap-2 text-base">
+                      <Folder className="size-4" style={{ color: data.group_color ?? undefined }} />
+                      Группа настроек
+                    </CardTitle>
+                  </CardHeader>
+                  <CardContent className="space-y-3">
+                    {data.group_name ? (
+                      <>
+                        <Link
+                          to="/groups"
+                          className="text-sm font-medium hover:underline"
+                          style={{ color: data.group_color ?? undefined }}
+                        >
+                          {data.group_name}
+                        </Link>
+                        {(data.group_tags ?? []).length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {(data.group_tags ?? []).map((tag) => (
+                              <Badge key={tag} variant="muted" className="font-normal">
+                                {tag}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">Без тегов</p>
+                        )}
+                        <p className="text-xs text-muted-foreground">
+                          Маршрут клиента задаётся выходами этой папки; при отсутствии доступных
+                          выходов трафик блокируется.
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-sm text-muted-foreground">Клиент без группы.</p>
+                        <p className="text-xs text-muted-foreground">
+                          Использует глобальный выход по умолчанию. Назначьте группу в карточке
+                          редактирования или на странице «Группы».
+                        </p>
+                      </>
+                    )}
+                  </CardContent>
+                </Card>
+
                 {entryNodes.length > 0 ? (
                   <Card>
                     <CardHeader>
                       <CardTitle className="text-base">Entry-узлы</CardTitle>
                       <CardDescription>
-                        Клиент включён на всех entry-узлах с применённой ревизией
+                        {data.group_entry_server_id
+                          ? "Клиент зарегистрирован только на entry-узле своей группы настроек"
+                          : "Клиент включён на всех entry-узлах с применённой ревизией"}
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-2">

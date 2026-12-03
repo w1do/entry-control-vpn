@@ -2,14 +2,14 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import AuthContext, get_auth, require_csrf
 from app.api.errors import ApiError
 from app.core.db import get_session
-from app.models.routing import Exit, SiteRule
+from app.models.routing import Exit, SettingsGroup, SiteRule
 from app.services.presets import preset_list
 
 router = APIRouter(prefix="/api/v1/sites", tags=["sites"])
@@ -17,13 +17,15 @@ router = APIRouter(prefix="/api/v1/sites", tags=["sites"])
 MATCH_TYPES = {"domain", "wildcard", "regexp", "geosite"}
 
 
-def _rule_dict(rule: SiteRule) -> dict[str, Any]:
+def _rule_dict(rule: SiteRule, group_name: str | None = None) -> dict[str, Any]:
     return {
         "id": rule.id,
         "name": rule.name,
         "match_type": rule.match_type,
         "values": rule.values_json,
         "allowed_exit_ids": rule.allowed_exit_ids,
+        "group_id": rule.group_id,
+        "group_name": group_name,
         "preset_key": rule.preset_key,
         "enabled": rule.enabled,
         "position": rule.position,
@@ -53,6 +55,15 @@ def _validate_values(match_type: str, values: list[str]) -> None:
                 raise ApiError("invalid_regexp", f"Некорректный regexp: {value}", 400) from exc
 
 
+async def _validate_group(db: AsyncSession, group_id: int | None) -> SettingsGroup | None:
+    if group_id is None:
+        return None
+    group = await db.get(SettingsGroup, group_id)
+    if group is None:
+        raise ApiError("group_not_found", "Группа настроек не найдена", 404)
+    return group
+
+
 async def _validate_exits(db: AsyncSession, exit_ids: list[int]) -> None:
     if not exit_ids:
         raise ApiError("empty_allowlist", "Выберите хотя бы один разрешённый выход", 400)
@@ -71,11 +82,19 @@ async def site_presets(auth: AuthContext = Depends(get_auth)) -> list[dict]:
 
 @router.get("")
 async def list_sites(
+    group_id: int | None = Query(default=None),
     auth: AuthContext = Depends(get_auth),
     db: AsyncSession = Depends(get_session),
 ) -> list[dict]:
-    rules = (await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all()
-    return [_rule_dict(rule) for rule in rules]
+    stmt = select(SiteRule).order_by(SiteRule.position, SiteRule.id)
+    if group_id is not None:
+        stmt = stmt.where(SiteRule.group_id == group_id)
+    rules = (await db.scalars(stmt)).all()
+    groups = {
+        group.id: group.name
+        for group in (await db.scalars(select(SettingsGroup))).all()
+    }
+    return [_rule_dict(rule, groups.get(rule.group_id)) for rule in rules]
 
 
 @router.post("", status_code=201)
@@ -85,6 +104,14 @@ async def create_site(
     db: AsyncSession = Depends(get_session),
 ) -> dict:
     preset = payload.get("preset_key")
+    raw_group_id = payload.get("group_id")
+    group_id = None
+    if raw_group_id not in (None, "", 0):
+        try:
+            group_id = int(raw_group_id)
+        except (TypeError, ValueError) as exc:
+            raise ApiError("invalid_group", "group_id должен быть числом", 400) from exc
+    group = await _validate_group(db, group_id)
     match_type = str(payload.get("match_type", "domain"))
     values = payload.get("values")
     name = str(payload.get("name", "")).strip()
@@ -114,13 +141,14 @@ async def create_site(
         match_type=match_type,
         values_json=values,
         allowed_exit_ids_json=allowed_exit_ids,
+        group_id=group_id,
         preset_key=str(preset) if preset else None,
         enabled=True,
         position=int(position) + 10,
     )
     db.add(rule)
     await db.commit()
-    return _rule_dict(rule)
+    return _rule_dict(rule, group.name if group else None)
 
 
 @router.patch("/{rule_id}")
@@ -145,6 +173,16 @@ async def update_site(
         exit_ids = [int(value) for value in payload["allowed_exit_ids"]]
         await _validate_exits(db, exit_ids)
         rule.allowed_exit_ids_json = exit_ids
+    if "group_id" in payload:
+        raw_group_id = payload["group_id"]
+        group_id = None
+        if raw_group_id not in (None, "", 0):
+            try:
+                group_id = int(raw_group_id)
+            except (TypeError, ValueError) as exc:
+                raise ApiError("invalid_group", "group_id должен быть числом", 400) from exc
+        await _validate_group(db, group_id)
+        rule.group_id = group_id
     if "enabled" in payload:
         rule.enabled = bool(payload["enabled"])
     if "position" in payload:

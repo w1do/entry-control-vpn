@@ -134,8 +134,8 @@ qrcode.react. Русский UI, light/dark, ленивые маршруты. AP
 `credentials: "include"`, `X-CSRF-Token` для мутаций, 401 → `/login`; прогресс
 провижининга/применения — SSE (`/api/v1/jobs/{id}/stream`); графики — Query с инвалидацией.
 
-Маршруты: `login`, `dashboard`, `servers` (+wizard, карточка), `exits`, `sites`,
-`clients` (+карточка), `settings`.
+Маршруты: `login`, `dashboard`, `servers` (+wizard, карточка), `exits`, `groups`,
+`sites`, `clients` (+карточка), `settings`.
 
 ### 2.4 Data plane (Xray-core)
 
@@ -227,16 +227,22 @@ validate_routing(routing) -> list[ProfileIssue]
 Порядок правил entry зафиксирован:
 
 1. `ip: ["geoip:private", "169.254.169.254/32"] → block` (защита LAN/метаданных);
-2. по правилу на каждый enabled site rule (по `position`, затем `id`):
+1a. групповые site rules (group_id задан): правило с `user: [email клиентов группы]` и своим
+   `balancerTag: bal-grule-<id>`; срабатывают раньше глобальных и только для клиентов группы;
+2. по правилу на каждый enabled глобальный site rule (по `position`, затем `id`):
    allowlist-выходы → `balancerTag: bal-rule-<id>`; нет доступных выходов → `block`;
 3. `domain: ["geosite:category-ru"] → direct` (locked: API отклоняет правила, перекрывающие RU);
 4. `ip: ["geoip:ru"] → direct` (нужен `domainStrategy: IPIfNonMatch`);
-5. catch-all `network: "tcp,udp" → balancer bal-default` (если default exits заданы), иначе block;
-6. финальное `network: "tcp,udp" → block`.
+5. по правилу на каждую включённую группу настроек: `user: [email клиентов] → balancer bal-group-<id>`
+   (выходы группы; при отсутствии доступных выходов — block, без fallback на global default);
+   если у группы задан entry-узел, её клиенты попадают только в конфиг этого entry;
+6. catch-all `network: "tcp,udp" → balancer bal-default` (если default exits заданы), иначе block;
+7. финальное `network: "tcp,udp" → block`.
 
 Outbounds: первым всегда `block` (blackhole), затем `direct` (freedom), затем выходы.
-Теги: `exit-<label>` для default, `rule-<rule_id>-<label>` внутри правил; балансировщики
-`bal-default` (selector `exit-`) и `bal-rule-<id>` (selector `rule-<id>-`) со стратегией
+Теги: `exit-<label>` для default, `rule-<rule_id>-<label>` внутри правил,
+`group-<group_id>-<label>` внутри групп; балансировщики `bal-default` (selector `exit-`),
+`bal-rule-<id>` (selector `rule-<id>-`) и `bal-group-<id>` (selector `group-<id>-`) со стратегией
 `leastPing` и `fallbackTag: "block"`. Observatory проверяет `https://www.gstatic.com/generate_204`
 каждые 30 с. Если routing выключен — inbound есть, но весь трафик блокируется.
 
@@ -254,8 +260,9 @@ PostgreSQL через `DATABASE_URL=postgresql+asyncpg://...`. Время — UT
 | `servers` | узлы: host/ssh, auth_type, secret_enc, host_fingerprint, roles (`entry/exit/both`), region, status, agent_token_hash, версии, last_seen, revision_id, base_dir |
 | `server_secrets` | REALITY private/public, shortIds, interconnect UUID, dest/sni |
 | `exits` | exit-узлы и внешние прокси: kind, label, region, endpoint, protocol, secret_enc, expected_exit_ip, budget/used, enabled, health, last_check |
-| `clients` | VLESS-клиенты: uuid, email_tag (статистика Xray), sub_token, лимит, enabled |
-| `site_rules` | match_type (domain/wildcard/regexp/geosite), values_json, allowed_exit_ids_json (ordered), preset_key, position |
+| `clients` | VLESS-клиенты: uuid, email_tag (статистика Xray), sub_token, лимит, enabled, group_id |
+| `settings_groups` | папки настроек: name/color/tags, entry_server_id, exit_ids_json (цепочка), enabled; клиенты группы маршрутизируются по email |
+| `site_rules` | match_type (domain/wildcard/regexp/geosite), values_json, allowed_exit_ids_json (ordered), group_id (NULL = глобальное), preset_key, position |
 | `routing_profile` | singleton id=1: default_exit_ids_json (ordered), enabled |
 | `routing_revisions`, `server_configs` | ревизии профиля, скомпилированные конфиги по узлам, sha256, статус, ошибки |
 | `jobs`, `job_events` | фоновые операции (провижининг, apply, uninstall, diagnose), прогресс/логи/SSE |

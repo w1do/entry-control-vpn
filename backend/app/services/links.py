@@ -8,6 +8,7 @@ from urllib.parse import quote, urlencode
 from app.compiler.transports import MAIN_VARIANT, VARIANTS, TransportVariant
 from app.models.routing import Client
 from app.models.servers import Server, ServerSecret
+from app.services.entry_health import health_map, pick_variant
 
 
 @dataclass(frozen=True)
@@ -25,21 +26,35 @@ class EntryEndpoint:
     spider_x: str = "/"
 
 
-def build_entry_endpoint(server: Server, secret: ServerSecret, client: Client, *, port: int = 443) -> EntryEndpoint:
+def build_entry_endpoint(
+    server: Server,
+    secret: ServerSecret,
+    client: Client,
+    *,
+    variant: TransportVariant | None = None,
+) -> EntryEndpoint:
+    """Build the client endpoint on the variant the panel currently hands out.
+
+    Without an explicit variant the server's preferred transport is used while its
+    port is reachable; when that port is blocked (RU DPI blocks a single IP:port),
+    a reachable fallback is chosen instead - see app.services.entry_health.
+    """
     if not secret.reality_public_key or not secret.real_sni:
         raise ValueError("entry server has no REALITY keys configured")
     short_ids = [str(s) for s in (secret.short_ids_json or [""])]
     short_id = next((s for s in short_ids if s), short_ids[0] if short_ids else "")
     host = server.host
+    chosen = variant or pick_variant(server)
     return EntryEndpoint(
         server_id=server.id,
         name=server.name,
         host=host,
-        port=port,
+        port=chosen.port,
         uuid=client.uuid,
         server_name=secret.real_sni,
         public_key=secret.reality_public_key,
         short_id=short_id,
+        flow=chosen.flow,
     )
 
 
@@ -89,11 +104,20 @@ def build_vless_url(
 def build_connection_variants(
     server: Server, secret: ServerSecret, client: Client
 ) -> list[dict[str, object]]:
-    """All supported transport profiles for one client, ready for QR rendering."""
+    """All supported transport profiles for one client, ready for QR rendering.
+
+    Every card carries the last probe result for its port and the flags the UI
+    needs: "recommended" (the variant the panel would hand out right now) and
+    "preferred" (what the admin configured for this node).
+    """
     base = build_entry_endpoint(server, secret, client)
+    measured = health_map(server)
+    chosen = pick_variant(server, health=measured)
+    preferred_id = server.preferred_variant or MAIN_VARIANT.id
     result: list[dict[str, object]] = []
     for variant in VARIANTS:
         endpoint = endpoint_for_variant(base, variant)
+        probe = measured.get(variant.id, {})
         result.append(
             {
                 "id": variant.id,
@@ -103,19 +127,23 @@ def build_connection_variants(
                 "port": variant.port,
                 "flow": variant.flow or None,
                 "url": build_vless_url(endpoint, label=client.name, variant=variant),
+                "healthy": probe.get("ok"),
+                "delay_ms": probe.get("delay_ms"),
+                "checked_at": probe.get("checked_at"),
+                "recommended": variant.id == chosen.id,
+                "preferred": variant.id == preferred_id,
             }
         )
     return result
 
 
 def _reality_outbound(endpoint: EntryEndpoint) -> dict:
-    return {
+    outbound: dict = {
         "type": "vless",
         "tag": "proxy",
         "server": endpoint.host,
         "server_port": endpoint.port,
         "uuid": endpoint.uuid,
-        "flow": endpoint.flow,
         "packet_encoding": "xudp",
         "tls": {
             "enabled": True,
@@ -128,6 +156,9 @@ def _reality_outbound(endpoint: EntryEndpoint) -> dict:
             },
         },
     }
+    if endpoint.flow:
+        outbound["flow"] = endpoint.flow
+    return outbound
 
 
 SING_BOX_GEOSITE_RU = (
@@ -209,14 +240,7 @@ def build_smart_profile(endpoint: EntryEndpoint, *, profile_title: str | None = 
 def build_clash_profile(endpoint: EntryEndpoint, *, profile_title: str = "VPN smart") -> str:
     """Clash Meta (mihomo) YAML profile with RU-bypass."""
     name = "VPN"
-    lines = [
-        f"# {profile_title}",
-        "mixed-port: 7890",
-        "allow-lan: false",
-        "mode: rule",
-        "log-level: warning",
-        "ipv6: true",
-        "proxies:",
+    proxy = [
         f"  - name: {name}",
         "    type: vless",
         f"    server: {endpoint.host}",
@@ -226,11 +250,24 @@ def build_clash_profile(endpoint: EntryEndpoint, *, profile_title: str = "VPN sm
         "    udp: true",
         "    tls: true",
         f"    servername: {endpoint.server_name}",
-        "    flow: xtls-rprx-vision",
+    ]
+    if endpoint.flow:
+        proxy.append(f"    flow: {endpoint.flow}")
+    proxy += [
         "    client-fingerprint: chrome",
         "    reality-opts:",
         f"      public-key: {endpoint.public_key}",
         f"      short-id: {endpoint.short_id}",
+    ]
+    lines = [
+        f"# {profile_title}",
+        "mixed-port: 7890",
+        "allow-lan: false",
+        "mode: rule",
+        "log-level: warning",
+        "ipv6: true",
+        "proxies:",
+        *proxy,
         "proxy-groups:",
         "  - name: PROXY",
         "    type: select",
@@ -251,8 +288,10 @@ def build_clash_profile(endpoint: EntryEndpoint, *, profile_title: str = "VPN sm
     return "\n".join(lines) + "\n"
 
 
-def build_v2ray_subscription(endpoint: EntryEndpoint) -> str:
-    url = build_vless_url(endpoint)
+def build_v2ray_subscription(
+    endpoint: EntryEndpoint, *, variant: TransportVariant | None = None
+) -> str:
+    url = build_vless_url(endpoint, variant=variant)
     return base64.b64encode(url.encode()).decode()
 
 

@@ -8,6 +8,8 @@ export const queryKeys = {
   server: (id: number) => ["servers", id] as const,
   exits: ["exits"] as const,
   sites: ["sites"] as const,
+  groupSites: (groupId: number) => ["sites", "group", groupId] as const,
+  groups: ["groups"] as const,
   presets: ["sites", "presets"] as const,
   routingProfile: ["routing", "profile"] as const,
   routingRevisions: ["routing", "revisions"] as const,
@@ -59,6 +61,19 @@ export const sitesQuery = queryOptions({
   queryFn: () => api.sites.list(),
   refetchInterval: 30_000,
 });
+
+export const groupsQuery = queryOptions({
+  queryKey: queryKeys.groups,
+  queryFn: () => api.groups.list(),
+  refetchInterval: 30_000,
+});
+
+export const groupSitesQuery = (groupId: number) =>
+  queryOptions({
+    queryKey: queryKeys.groupSites(groupId),
+    queryFn: () => api.sites.list(groupId),
+    refetchInterval: 30_000,
+  });
 
 export const presetsQuery = queryOptions({
   queryKey: queryKeys.presets,

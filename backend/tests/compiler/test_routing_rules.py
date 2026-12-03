@@ -178,7 +178,7 @@ def test_no_default_exit_blocks_unmatched_traffic() -> None:
     assert not any(balancer["tag"] == "bal-default" for balancer in config["routing"]["balancers"])
     assert not any(outbound["tag"].startswith("exit-") for outbound in config["outbounds"])
     # observatory stays in the config: it selects by prefix and simply sees nothing
-    assert config["observatory"]["subjectSelector"] == ["exit-", "rule-"]
+    assert config["observatory"]["subjectSelector"] == ["exit-", "rule-", "group-", "grule-"]
 
 
 def test_default_exit_disabled_is_skipped() -> None:

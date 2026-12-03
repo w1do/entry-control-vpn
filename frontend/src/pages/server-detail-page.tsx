@@ -34,6 +34,13 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/ui/page-header";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { ServerStatusBadge } from "@/components/ui/status-badge";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/api-error";
@@ -88,6 +95,17 @@ export function ServerDetailPage() {
       setJob({ id: response.job_id, title: ACTION_TITLES[actionName] });
     },
     onError: (mutationError) => toastError("Не удалось запустить задачу", errorMessage(mutationError)),
+  });
+
+  const setVariant = useMutation({
+    mutationFn: (variant: string) => api.servers.update(serverId, { preferred_variant: variant }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.server(serverId) });
+      void queryClient.invalidateQueries({ queryKey: serversQuery.queryKey });
+      success("Основной профиль входа обновлён");
+    },
+    onError: (mutationError) =>
+      toastError("Не удалось обновить профиль", errorMessage(mutationError)),
   });
 
   const remove = useMutation({
@@ -296,6 +314,85 @@ export function ServerDetailPage() {
                 ) : null}
               </div>
             </div>
+
+            {data.entry_ports && data.entry_ports.length > 0 ? (
+              <Card>
+                <CardHeader>
+                  <CardTitle>Транспорт входа</CardTitle>
+                  <CardDescription>
+                    Панель TCP-пробует каждый порт узла. Если основной порт перестаёт отвечать
+                    (например, его блокирует DPI на IP:443), клиентам автоматически выдаётся первый
+                    доступный резервный профиль.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    {data.entry_ports.map((port) => (
+                      <div key={port.id} className="rounded-lg border p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-medium">{port.label}</span>
+                          <Badge
+                            variant={
+                              port.healthy === false
+                                ? "destructive"
+                                : port.healthy
+                                  ? "success"
+                                  : "muted"
+                            }
+                          >
+                            {port.port}/tcp
+                          </Badge>
+                        </div>
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          {port.healthy === true
+                            ? "доступен" + (port.delay_ms ? ", " + port.delay_ms + " мс" : "")
+                            : port.healthy === false
+                              ? "недоступен с панели"
+                              : "ещё не проверялся"}
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {port.preferred ? <Badge variant="outline">основной</Badge> : null}
+                          {port.recommended ? <Badge variant="success">выдаётся</Badge> : null}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div className="space-y-1.5">
+                      <Label>Основной профиль для ссылок и QR</Label>
+                      <Select
+                        value={data.preferred_variant ?? "tcp-vision"}
+                        onValueChange={(value) => setVariant.mutate(value)}
+                        disabled={setVariant.isPending}
+                      >
+                        <SelectTrigger className="w-56" aria-label="Основной профиль входа">
+                          <SelectValue placeholder="Профиль" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {(data.entry_ports ?? []).map((port) => (
+                            <SelectItem key={port.id} value={port.id}>
+                              {port.label} · {port.port}/tcp
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                  {data.preferred_variant !== data.effective_variant ? (
+                    <Alert variant="warning">
+                      <ShieldAlert aria-hidden />
+                      <div>
+                        <AlertTitle>Основной порт недоступен</AlertTitle>
+                        <AlertDescription>
+                          Клиентам выдаётся резервный профиль. Выберите основной профиль вручную или
+                          почините порт на узле.
+                        </AlertDescription>
+                      </div>
+                    </Alert>
+                  ) : null}
+                </CardContent>
+              </Card>
+            ) : null}
 
             <Dialog
               open={deleteOpen}

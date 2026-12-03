@@ -87,7 +87,7 @@ def compile_entry_config(inp: EntryCompileInput) -> dict[str, Any]:
             "balancers": list(plan.balancers),
         },
         "observatory": {
-            "subjectSelector": ["exit-", "rule-"],
+            "subjectSelector": ["exit-", "rule-", "group-", "grule-"],
             "probeUrl": PROBE_URL,
             "probeInterval": PROBE_INTERVAL,
             "enableConcurrency": True,

@@ -19,6 +19,7 @@ from app.api import backup as backup_api
 from app.api import clients as clients_api
 from app.api import events as events_api
 from app.api import exits as exits_api
+from app.api import groups as groups_api
 from app.api import health, stubs
 from app.api import incidents as incidents_api
 from app.api import jobs as jobs_api
@@ -170,6 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth_api.router)
     app.include_router(servers_api.router)
     app.include_router(exits_api.router)
+    app.include_router(groups_api.router)
     app.include_router(sites_api.router)
     app.include_router(routing_api.router)
     app.include_router(clients_api.router)
@@ -197,10 +199,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 try:
                     candidate.relative_to(static_dir.resolve())
                 except ValueError:
-                    return FileResponse(index_file)
+                    return FileResponse(
+                        index_file, headers={"Cache-Control": "no-store, must-revalidate"}
+                    )
                 if candidate.is_file():
                     return FileResponse(candidate)
-            return FileResponse(index_file)
+            return FileResponse(
+                index_file, headers={"Cache-Control": "no-store, must-revalidate"}
+            )
 
     return app
 

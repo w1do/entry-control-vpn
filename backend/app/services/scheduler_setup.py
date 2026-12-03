@@ -28,6 +28,7 @@ from app.core.logging import get_logger
 from app.core.timeutils import ensure_utc, utcnow
 from app.models.routing import Exit
 from app.models.servers import Server
+from app.services.entry_health import refresh_entry_health
 from app.services.exit_health import check_exit
 from app.services.health_monitor import run_health_monitor
 from app.services.metrics_agg import aggregate_buckets, purge_expired
@@ -45,6 +46,7 @@ JOB_IDS = (
     "metrics_purge",
     "health_monitor",
     "exit_health",
+    "entry_health",
 )
 
 
@@ -177,6 +179,26 @@ def setup_scheduler(app: FastAPI, settings: Settings) -> AsyncIOScheduler:
         max_instances=1,
         coalesce=True,
         next_run_time=utcnow() + timedelta(seconds=10),
+    )
+
+    async def job_entry_health() -> None:
+        try:
+            async with get_session_factory()() as session:
+                summary = await refresh_entry_health(session)
+                await session.commit()
+            if summary.get("blocked"):
+                log.warning("entry_ports_blocked", extra={"data": summary})
+        except Exception:  # noqa: BLE001
+            _log_job_failure("entry_health")
+
+    scheduler.add_job(
+        job_entry_health,
+        "interval",
+        seconds=max(30, settings.entry_health_interval_seconds),
+        id="entry_health",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=utcnow() + timedelta(seconds=15),
     )
     scheduler.start()
     app.state.scheduler = scheduler

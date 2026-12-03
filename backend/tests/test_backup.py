@@ -11,7 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.core.crypto import SecretBox
 from app.models.base import Base
-from app.models.routing import Client, RoutingProfile, SiteRule
+from app.models.routing import Client, RoutingProfile, SettingsGroup, SiteRule
 from app.models.servers import Server, ServerSecret
 from app.services.backup import BackupError, export_backup, restore_backup
 
@@ -45,7 +45,16 @@ def _seed(session) -> None:
                 name="den",
                 uuid="11111111-2222-3333-4444-555555555555",
                 email_tag="client-1@vpn",
+                group_id=1,
                 sub_token="subtoken",
+            ),
+            SettingsGroup(
+                id=1,
+                name="Клиент Дмитрий",
+                color="#0ea5e9",
+                tags_json=["vip"],
+                entry_server_id=1,
+                exit_ids_json=[2],
             ),
             SiteRule(
                 id=1,
@@ -103,6 +112,7 @@ def test_backup_roundtrip_restores_settings_and_reencrypts_secrets() -> None:
                 "servers": 1,
                 "exits": 0,
                 "site_rules": 1,
+                "settings_groups": 1,
                 "clients": 1,
             }
             server = await target.get(Server, 1)
@@ -115,6 +125,12 @@ def test_backup_roundtrip_restores_settings_and_reencrypts_secrets() -> None:
             assert SecretBox(new_key).decrypt(secret.reality_private_key_enc) == "private-key"
             assert SecretBox(new_key).decrypt(secret.interconnect_uuid_enc) == "interconnect-uuid"
             assert client is not None and client.uuid.endswith("5555")
+            assert client.group_id == 1
+            group = await target.get(SettingsGroup, 1)
+            assert group is not None
+            assert group.name == "Клиент Дмитрий"
+            assert group.tags == ["vip"]
+            assert group.exit_ids == [2]
             assert profile is not None and profile.enabled is True
 
         await engine.dispose()

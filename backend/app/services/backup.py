@@ -24,7 +24,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.timeutils import utcnow
 from app.models.auth import AuthSession, User
 from app.models.ops import Job, JobEvent, MetricsBucket
-from app.models.routing import Client, Exit, RoutingProfile, RoutingRevision, SiteRule
+from app.models.routing import (
+    Client,
+    Exit,
+    RoutingProfile,
+    RoutingRevision,
+    SettingsGroup,
+    SiteRule,
+)
 from app.models.servers import Server, ServerConfig, ServerSecret
 
 BACKUP_KIND = "vpn-panel-backup"
@@ -75,6 +82,7 @@ async def export_backup(
     exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
     rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.id))).all())
     clients = list((await db.scalars(select(Client).order_by(Client.id))).all())
+    groups = list((await db.scalars(select(SettingsGroup).order_by(SettingsGroup.id))).all())
     profile = await db.get(RoutingProfile, 1)
 
     data: dict[str, Any] = {
@@ -149,6 +157,7 @@ async def export_backup(
                 "match_type": rule.match_type,
                 "values_json": list(rule.values_json or []),
                 "allowed_exit_ids_json": list(rule.allowed_exit_ids_json or []),
+                "group_id": rule.group_id,
                 "preset_key": rule.preset_key,
                 "enabled": rule.enabled,
                 "position": rule.position,
@@ -156,6 +165,21 @@ async def export_backup(
                 "updated_at": _iso(rule.updated_at),
             }
             for rule in rules
+        ],
+        "settings_groups": [
+            {
+                "id": group.id,
+                "name": group.name,
+                "description": group.description,
+                "color": group.color,
+                "tags_json": list(group.tags_json or []),
+                "entry_server_id": group.entry_server_id,
+                "exit_ids_json": list(group.exit_ids_json or []),
+                "enabled": group.enabled,
+                "created_at": _iso(group.created_at),
+                "updated_at": _iso(group.updated_at),
+            }
+            for group in groups
         ],
         "clients": [
             {
@@ -165,6 +189,7 @@ async def export_backup(
                 "email_tag": client.email_tag,
                 "enabled": client.enabled,
                 "traffic_limit_bytes": client.traffic_limit_bytes,
+                "group_id": client.group_id,
                 "sub_token": client.sub_token,
                 "created_at": _iso(client.created_at),
             }
@@ -247,6 +272,7 @@ async def restore_backup(
         SiteRule,
         RoutingProfile,
         Client,
+        SettingsGroup,
         ServerSecret,
         Server,
         User,
@@ -331,6 +357,22 @@ async def restore_backup(
                 created_at=_dt(exit_row.get("created_at")) or utcnow(),
             )
         )
+    for group in data.get("settings_groups", []):
+        db.add(
+            SettingsGroup(
+                id=group["id"],
+                name=group["name"],
+                description=group.get("description"),
+                color=group.get("color") or "#6366f1",
+                tags_json=list(group.get("tags_json") or []),
+                entry_server_id=group.get("entry_server_id"),
+                exit_ids_json=list(group.get("exit_ids_json") or []),
+                enabled=bool(group.get("enabled", True)),
+                created_at=_dt(group.get("created_at")) or utcnow(),
+                updated_at=_dt(group.get("updated_at")) or utcnow(),
+            )
+        )
+    await db.flush()
     for rule in data.get("site_rules", []):
         db.add(
             SiteRule(
@@ -339,6 +381,7 @@ async def restore_backup(
                 match_type=rule["match_type"],
                 values_json=list(rule.get("values_json") or []),
                 allowed_exit_ids_json=list(rule.get("allowed_exit_ids_json") or []),
+                group_id=rule.get("group_id"),
                 preset_key=rule.get("preset_key"),
                 enabled=bool(rule.get("enabled", True)),
                 position=int(rule.get("position", 0)),
@@ -363,6 +406,7 @@ async def restore_backup(
                 email_tag=client["email_tag"],
                 enabled=bool(client.get("enabled", True)),
                 traffic_limit_bytes=client.get("traffic_limit_bytes"),
+                group_id=client.get("group_id"),
                 sub_token=client["sub_token"],
                 created_at=_dt(client.get("created_at")) or utcnow(),
             )
@@ -387,6 +431,7 @@ async def restore_backup(
             "servers": len(data.get("servers", [])),
             "exits": len(data.get("exits", [])),
             "site_rules": len(data.get("site_rules", [])),
+            "settings_groups": len(data.get("settings_groups", [])),
             "clients": len(data.get("clients", [])),
         },
         "routing_applied": applied,
