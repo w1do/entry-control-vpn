@@ -74,14 +74,14 @@ start_tunnel() {
   echo $! > "/tmp/tunnel-$name.pid"
 }
 
-start_tunnel fin-entry 199.246.125.206 ""    # fin-entry (entry for Den + Vlad)
+start_tunnel lv-entry 168.222.255.63 ""      # lv-entry (Latvia entry for Den + Vlad)
 start_tunnel us-den    45.66.164.33  ""      # us-den  (exit for Den)
 start_tunnel us-vlad   45.66.164.9   ""      # us-vlad (exit for Vlad)
 
 sleep 5
 curl -s -m 5 "http://127.0.0.1:$PORT/healthz"; echo
 echo "panel: http://127.0.0.1:$PORT  (log: /tmp/local-panel.log)"
-for n in fin-entry us-den us-vlad; do
+for n in lv-entry us-den us-vlad; do
   printf 'tunnel %-8s ' "$n"
   tail -n 1 "/tmp/tunnel-$n.log" 2>/dev/null | cut -c1-100 || true
 done
