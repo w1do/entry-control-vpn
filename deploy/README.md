@@ -7,6 +7,9 @@
 | `Dockerfile` | multi-stage: node:24-alpine собирает SPA -> python:3.12-slim; non-root; entrypoint |
 | `entrypoint.sh` | `alembic upgrade head` (ретраи) -> `uvicorn app.main:app --workers 1` |
 | `docker-compose.yml` | сервис `app` (том `panel-data:/data`, healthcheck, dokploy-network) + `db` (profile postgres) |
+| `standalone/docker-compose.yml` | автономный запуск без Dokploy: публикует `127.0.0.1:8010`, том `vpn-panel-data` |
+| `standalone/tunnels.sh` | обратные SSH-туннели «узел:18080 → панель:8010» с автоперезапуском |
+| `docs/MIGRATION.md` | перенос панели на другой компьютер через backup/restore |
 | `.env.example` | переменные окружения с комментариями и командами генерации; реальные — в `.env` (gitignored) |
 | `secret-scan.sh` | проверка репозитория на утёкшие секреты (используется в CI и `make secret-scan`) |
 | `scripts/fetch-artifacts.sh` | скачивает/собирает артефакты узлов в `artifacts/` (см. ниже) |

@@ -1,0 +1,63 @@
+# =============================================================================
+# Standalone Docker deployment (без Dokploy/Traefik).
+#
+# Для машины, где панель доступна узлам через обратные SSH-туннели:
+#   node 127.0.0.1:18080  ->  host 127.0.0.1:8010  ->  container :8000
+#
+# Запуск (из корня репозитория):
+#   cp deploy/.env.example deploy/.env    # заполнить секреты
+#   docker compose -f deploy/standalone/docker-compose.yml up -d --build
+#
+# Отличия от deploy/docker-compose.yml:
+#   - не нужна внешняя dokploy-network;
+#   - порт панели опубликован только на loopback: 127.0.0.1:8010;
+#   - том называется vpn-panel-data (переживает пересоздание контейнера).
+#
+# PUBLIC_BASE_URL в deploy/.env должен быть http://127.0.0.1:18080 —
+# именно этот адрес агенты узлов видят через туннели.
+# =============================================================================
+
+services:
+  app:
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+
+    env_file:
+      - ../.env
+
+    ports:
+      - "127.0.0.1:8010:8000"
+
+    volumes:
+      - panel-data:/data
+
+    healthcheck:
+      test:
+        - "CMD"
+        - "python"
+        - "-c"
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=5).read()"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+
+    stop_grace_period: 30s
+    init: true
+    mem_limit: 512m
+    cpus: 1.0
+
+    security_opt:
+      - "no-new-privileges:true"
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  panel-data:
+    name: vpn-panel-data
