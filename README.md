@@ -161,6 +161,20 @@ Production-образ — multi-stage (deploy/Dockerfile): Node собирает
 (.github/workflows/ci.yml) собирает образ и публикует его в
 ghcr.io/w1do/entry-control-vpn:latest.
 
+### Перенос панели на другой хост
+
+```bash
+git clone git@github.com:w1do/entry-control-vpn.git /opt/entry-control-panel
+cd /opt/entry-control-panel
+./deploy/standalone/migrate.sh /path/to/vpn-panel-backup.json   # спросит BACKUP_PASSPHRASE
+# проверить: /healthz, серверы online, GET /api/v1/tunnels → state=up
+```
+
+`migrate.sh` сам создаёт `.env`, поднимает `deploy/standalone/docker-compose.yml`
+и импортирует бэкап; обратные SSH-туннели к узлам панель открывает сама. Вход —
+паролем из бэкапа. Подробности: [docs/DEPLOY-AGENT.md](docs/DEPLOY-AGENT.md) и
+[docs/MIGRATION.md](docs/MIGRATION.md).
+
 ### 5. Проверки и линт
 
 ```bash

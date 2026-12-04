@@ -8,6 +8,18 @@ Runbook для ИИ-агента (и человека), который подн�
 > панели с туннелями одновременно. Не удаляйте старую панель, пока новая не прошла
 > проверку из §6.
 
+## 0. TL;DR — перенос существующей панели
+
+```bash
+git clone git@github.com:w1do/entry-control-vpn.git /opt/entry-control-panel
+cd /opt/entry-control-panel
+./deploy/standalone/migrate.sh /path/to/vpn-panel-backup.json   # спросит BACKUP_PASSPHRASE
+# проверить: /healthz, серверы online, GET /api/v1/tunnels → state=up
+```
+
+Дальше: `ssh -L 8010:127.0.0.1:8010 user@host`, вход **паролем из бэкапа**.
+Подробности, ожидаемые ответы и разбор ошибок — §3 и §7.
+
 ## 1. Как устроено
 
 - Панель — один контейнер: FastAPI + собранный SPA, SQLite на томе `/data`.

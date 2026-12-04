@@ -41,8 +41,8 @@ JSON-бэкап панели содержит:
 ### 2. На новой машине
 
 ```bash
-git clone git@github.com:w1do/entry-control-vpn.git /opt/entry-control-vpn
-cd /opt/entry-control-vpn
+git clone git@github.com:w1do/entry-control-vpn.git /opt/entry-control-panel
+cd /opt/entry-control-panel
 chmod +x deploy/standalone/migrate.sh
 ./deploy/standalone/migrate.sh /path/to/vpn-panel-backup.json
 ```
