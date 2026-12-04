@@ -431,6 +431,8 @@ SSH/REALITY-секреты. Храните его отдельно от резе
 | Документ | Назначение |
 |---|---|
 | [SETUP.md](SETUP.md) | пошагово: покупка серверов → DNS → Dokploy → секреты → узлы → выходы → правила → клиенты → проверки |
+| [docs/DEPLOY-AGENT.md](docs/DEPLOY-AGENT.md) | runbook для агента: развернуть/перенести панель на новом хосте, туннели, проверка, типовые ошибки |
+| [docs/MIGRATION.md](docs/MIGRATION.md) | перенос панели через backup/restore |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | компоненты, потоки данных, маршрутизация, БД, безопасность |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | деградации, откат релиза, бэкап/восстановление, «узел не удалился», ротация ключей |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | контракт между backend/compiler/agent/frontend/deploy (зона Lead) |

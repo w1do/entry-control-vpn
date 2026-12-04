@@ -383,6 +383,19 @@ panel.example.com {
 (для этого добавьте Caddy в сеть `dokploy-network` и опубликуйте 80/443.) SSE-эндпоинты
 работают через Caddy без буферизации «из коробки».
 
+Если панель **не публикуется в интернет**, а узлы ходят к ней через обратные
+SSH-туннели, используйте автономный стек:
+
+```bash
+cp deploy/.env.example deploy/.env   # PUBLIC_BASE_URL=http://127.0.0.1:18080, SESSION_COOKIE_SECURE=false
+docker compose -f deploy/standalone/docker-compose.yml up -d --build
+```
+
+В нём `PANEL_TUNNELS_ENABLED=true`: панель сама открывает туннели к узлам по
+SSH-кредам из БД, отдельный скрипт и ключ не нужны. Перенос существующей панели
+одним запуском — `deploy/standalone/migrate.sh <backup.json>`. Пошаговый runbook
+для человека и агента: `docs/DEPLOY-AGENT.md`.
+
 ---
 
 ## 7. Первый вход и смена пароля

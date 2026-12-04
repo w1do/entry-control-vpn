@@ -129,7 +129,8 @@ backend/tests/            pytest: auth, agent API, golden-тесты компи�
 agent/                    Go-агент: cmd/vpn-agent, internal/{api,apply,config,metrics,...}
 frontend/                 React SPA (TanStack Router/Query, Tailwind, shadcn/ui)
 deploy/                   Dockerfile, compose, entrypoint, .env.example, secret-scan, e2e-стенды
-docs/                     INTERFACES (контракт), ARCHITECTURE, RUNBOOK, PANEL-ACCESS
+docs/                     INTERFACES (контракт), ARCHITECTURE, RUNBOOK, PANEL-ACCESS,
+                          DEPLOY-AGENT (runbook развёртывания), MIGRATION (перенос)
 scripts/verify-client.py  сквозная проверка: ссылка клиента → Xray → exit IP и скорость
 start-panel.sh            локальный стенд: панель :8010 + туннели 18080 на узлы
 ```

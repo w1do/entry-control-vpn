@@ -122,6 +122,11 @@ docker logs --tail=100 "$APP" | grep -i "server\|agent" | tail -20
 | 401/403 в логах агента | отозван/неверный agent-token | Servers → сервер → Diagnose/Reapply; при переустановке токен выдаётся заново |
 | `xray.service: failed` | невалидный конфиг/нет geodata | `~/config/vpn/bin/xray run -test -c ~/config/vpn/etc/xray.json`, см. §2.5 |
 | узел перезагружался | ребут/OVH-миграция | дождаться heartbeat 30–90 с; статус вернётся `online` |
+| туннель не `up` | панель не смогла открыть 18080 | `GET /api/v1/tunnels`, логи панели `grep tunnel`; см. `docs/DEPLOY-AGENT.md` §7 |
+
+Если включены панельные туннели (`PANEL_TUNNELS_ENABLED=true`), начинайте с их
+состояния: агент не выйдет на связь, пока `GET /api/v1/tunnels` не покажет
+`state: "up"`. Это отдельное SSH-плечо панель→узел, не зависящее от Xray.
 
 Если узел недоступен по SSH, но VPN через него работает — не трогайте панель: дождитесь
 связи, затем `Reapply`/переустановите.
