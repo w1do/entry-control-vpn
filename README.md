@@ -72,7 +72,8 @@ backend/            FastAPI: api/, core/, models/, schemas/, services/, compiler
 frontend/           React SPA: src/routes, src/pages, src/components, src/lib
 agent/              vpn-agent (Go): cmd/vpn-agent, internal/, packaging/
 deploy/             Dockerfile, docker-compose.yml, entrypoint.sh, .env.example, secret-scan.sh, scripts/
-docs/               INTERFACES.md (контракт), ARCHITECTURE.md, RUNBOOK.md
+docs/               INTERFACES.md (контракт), ARCHITECTURE.md, RUNBOOK.md, PANEL-ACCESS.md
+scripts/            verify-client.py (сквозная проверка клиента), legacy/
 openspec/           спецификации и проектные решения (proposal/design/specs)
 SETUP.md            пошаговое развёртывание до рабочего VPN
 Makefile            dev/test/lint/build/agent/up/down/secret-scan
@@ -180,6 +181,190 @@ curl -fsS http://127.0.0.1:8000/healthz   # {"status":"ok","db":"ok","version":"
 Для локального `http://` (без TLS) поставьте `SESSION_COOKIE_SECURE=false`, иначе браузер
 не сохранит cookie сессии. Порт наружу опубликован не будет — для доступа с хоста
 используйте `docker compose port`/SSH-туннель или добавьте временный `ports:` только локально.
+
+## Работа агента с сервисом
+
+Раздел для ИИ-агента (и человека), который эксплуатирует панель: где лежит состояние, как
+обращаться к API, как доставляется конфигурация и как проверить, что изменения реально
+работают. Устройство системы — [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), контракт
+backend/compiler/agent — [docs/INTERFACES.md](docs/INTERFACES.md), аварийные сценарии —
+[docs/RUNBOOK.md](docs/RUNBOOK.md). Краткие правила для агента — [AGENTS.md](AGENTS.md).
+
+### 1. Источники истины
+
+| Что | Где | Правило |
+|---|---|---|
+| Серверы, группы, выходы, правила, клиенты, ревизии | БД панели: `backend/panel-local.db` (локальный стенд) или том `/data/app.db` (контейнер) | Менять только через API панели: она валидирует и публикует ревизию |
+| Конфиг Xray на узле | `<base>/etc/xray.json` (`/root/config/vpn/etc/xray.json`) | Генерируется компилятором; правка руками затирается при следующем применении |
+| Факт применения | `<base>/state/state.json`, `<base>/state/apply.log` | `revision`, `sha256`, результат apply |
+| Код и документация | git `main` → `origin` | Коммит = изменение кода/доков, не состояния |
+
+Если БД и узел расходятся — истина в БД, узел догоняет при следующем опросе (по умолчанию
+через 10 с). Обратное неверно: «поправить xray.json на узле» ничего не исправит в панели.
+
+### 2. Локальный стенд
+
+| Что | Значение |
+|---|---|
+| Панель | `http://127.0.0.1:8010` (API `/api/v1`, агенты `/agent/v1`) |
+| Запуск / остановка | `wsl -d Ubuntu -- bash /home/dev/vpn/start-panel.sh` / `stop-panel.sh` |
+| Лог, env, pid | `/tmp/local-panel.log`, `/tmp/panel-local.env`, `/tmp/panel-local.pid` |
+| БД | `/home/dev/vpn/backend/panel-local.db` |
+| Python | `/home/dev/vpn/.venv/bin/python` (тесты: `.venv/bin/pytest`, линт: `.venv/bin/ruff`) |
+| Артефакты узлов | `/home/dev/vpn/artifacts/` (`xray-linux-amd64`, `vpn-agent-linux-amd64`, `geoip.dat`, `geosite.dat`) |
+| Xray для проверок | `/home/dev/vpn/artifacts/xray-linux-amd64` |
+
+`start-panel.sh` поднимает панель и обратные SSH-туннели `127.0.0.1:18080` на каждый узел:
+агенты ходят в панель только через них, поэтому «узел online, но конфиг не приезжает» почти
+всегда означает упавший туннель (`/tmp/tunnel-<имя>.log`). Скрипт сам освобождает занятый
+18080 на узле перед повторной попыткой; вручную это делает `.tmp/fix-tunnels.sh`.
+
+Особенности окружения (WSL + PowerShell 5.1):
+
+- прямого интернета из WSL нет, пакеты/артефакты готовятся на стороне Windows или в CI;
+- PowerShell ломает кавычки и `&&` — длинные команды пишите в `.tmp/*.sh` и запускайте
+  `wsl -d Ubuntu -- bash /home/dev/vpn/.tmp/xxx.sh`; короткие — `wsl -d Ubuntu -- <команда>`;
+- `deploy/.env` не читать и не логировать: в локальном стенде он устарел, живой конфиг —
+  `/tmp/panel-local.env` (его пишет `start-panel.sh` из `deploy/.env` + локальные оверрайды).
+
+### 3. Доступ к API
+
+Панель — cookie-сессия + CSRF. Логин публичный, все мутации требуют `X-CSRF-Token`.
+
+```bash
+BASE=http://127.0.0.1:8010
+J=/tmp/panel-cookies.txt
+
+curl -s -c "$J" -H 'Content-Type: application/json' \
+  --data-binary "{\"email\":\"$PANEL_EMAIL\",\"password\":\"$PANEL_PASSWORD\"}" \
+  "$BASE/api/v1/auth/login"
+
+CSRF=$(curl -s -b "$J" "$BASE/api/v1/auth/me" \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["csrf_token"])')
+
+# чтение
+curl -s -b "$J" "$BASE/api/v1/servers"
+
+# мутация
+curl -s -b "$J" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
+  -X PATCH "$BASE/api/v1/groups/1" -d '{"exit_ids":[2]}'
+```
+
+Логин/пароль берите из окружения (`PANEL_EMAIL`/`PANEL_PASSWORD`), не вписывайте в файлы
+репозитория. Ошибки API всегда `{"error":{"code","message","details?"}}` — ориентируйтесь на
+`code`, а не на текст.
+
+### 4. Как доставляется конфигурация (главное)
+
+1. Любое изменение маршрутизации превращается в **ревизию**: `routing_revisions` + по одному
+   детерминированному `config_json` на узел (`server_configs`, sha256).
+2. `POST /api/v1/routing/apply` (и авто-применение) **только записывают** конфиг в БД. Job
+   завершается сразу со статусом `succeeded`/`dispatched` — это не значит «узел применил».
+3. Агент опрашивает `GET /agent/v1/config?revision=N` каждые 10 с. При новой ревизии:
+   `xray.json.new` → `xray run -test` → backup → rename → `systemctl restart xray` → проверка
+   `is-active` + health → `POST /agent/v1/apply-result`. При ошибке — rollback и `failed`.
+4. Поэтому после apply нужно **подождать 10–30 с** и проверить `servers[].revision_id`,
+   `server_configs.result` в БД и `state/state.json` на узле.
+
+Авто-применение (без явного `POST /routing/apply`) срабатывает при изменении групп, клиентов
+и при восстановлении бэкапа. Для **правил сайтов, выходов и профиля** (`PUT /routing/profile`)
+явный `POST /api/v1/routing/apply` обязателен.
+
+Порядок правил entry-конфига фиксирован и fail-closed: private/metadata → block, правила
+сайтов (allowlist, иначе block), `geosite:category-ru` → direct, `geoip:ru` → direct, группы,
+catch-all по default-выходам, финальный block (подробно — `docs/INTERFACES.md` §3).
+
+### 5. Рецепты операций
+
+**Добавить узел.** `POST /api/v1/servers/preflight` → `POST /api/v1/servers`
+(`{name,host,port,user,auth_type:"password"|"key",password|private_key,roles:"entry"|"exit"|"both",region}`)
+→ `{server_id, job_id}` → прогресс `GET /api/v1/jobs/{job_id}/stream` (SSE) → `status:"online"`.
+Провижининг ставит Xray + vpn-agent, генерирует REALITY-ключи, открывает 443/2096/2053/8443/18443
+и создаёт бэкап-конфиг. Без файлов в `artifacts/` job падает на шаге `artifacts`.
+
+**Сменить вход/выход группы.** `PATCH /api/v1/groups/{id}` с `{"entry_server_id":5,"exit_ids":[2]}`
+(плюс `server_ids`, если меняется состав). Публикуется автоматически. `entry_server_id` должен
+иметь роль `entry`/`both`, `exit_ids` — существующие выходы. После — дождаться ревизии и
+проверить `GET /api/v1/clients/{id}/connection` (там же `default_exits` и `group`).
+
+**Сменить выход по умолчанию.** `PUT /api/v1/routing/profile {"default_exit_ids":[2]}` →
+`POST /api/v1/routing/apply`.
+
+**Выдать клиенту доступ.** `GET /api/v1/clients/{id}/link` (одна ссылка), `/qr.svg`,
+`/connection` (все транспорты: `tcp-vision` 443, `tcp` 2096, `xhttp` 2053, `grpc` 8443),
+`/profile?mode=smart|vless`, подписка `/sub/{token}` (формат по User-Agent). Транспорт выбирает
+`pick_variant`: preferred-вариант, пока его порт отвечает, иначе первый живой резервный — поэтому
+ссылки могут измениться без правок в БД, если порт перестал пробоваться.
+
+**Изменить правила сайтов.** `GET /api/v1/sites`, `PATCH /api/v1/sites/{id}`
+(`{"allowed_exit_ids":[...]}`) → **обязательно** `POST /api/v1/routing/apply`.
+
+**Удалить выход или узел.** Выход, на который ссылаются правила или группы, удалить нельзя:
+`409 exit_in_use`. Сначала переназначьте правила (`PATCH /api/v1/sites/{id}`) и группы.
+Сервер: `DELETE /api/v1/servers/{id}` с `{"confirm_name":"<name>"}`, принудительно —
+`?force=true` (сносит xray/agent и каталог узла).
+
+**Действия на узле.** `POST /api/v1/servers/{id}/actions {"action":"reapply"|"restart"|"reinstall"|"diagnose"}`
+→ `{job_id}`; `diagnose` складывает отчёт в `GET /api/v1/servers/{id}/diagnostics`.
+
+### 6. Как проверить результат
+
+Три уровня, от дешёвого к честному:
+
+1. **Панель:** `GET /healthz`, `GET /api/v1/servers` (`status`, `revision_id`), `GET /api/v1/jobs/{id}`.
+2. **Узел:** `systemctl is-active xray vpn-agent`; ревизия в `<base>/state/state.json`;
+   `xray run -test -c <base>/etc/xray.json`; хвост `<base>/state/apply.log` и
+   `<base>/log/xray-error.log`.
+3. **Сквозняком (обязательно):** собрать конфиг из реальной ссылки клиента, поднять локальный
+   Xray и посмотреть, какой IP отдаёт выход:
+
+   ```bash
+   PANEL_PASSWORD=... python3 scripts/verify-client.py --client 2 --speed
+   # client   : 2 (Den)
+   # variant  : tcp-vision -> 1.2.3.4:443
+   # exit ip  : 45.66.164.33
+   # speed    : 2.62 MB/s (21 Mbit/s, 5.0 MB за 1.9s)
+   ```
+
+   `scripts/verify-client.py` берёт `/connection` из панели, поднимает SOCKS-инбаунд на
+   свободном порту, печатает exit IP и (с `--speed`) скорость. Только это доказывает цепочку
+   «клиент → вход → выход»; статус `online` и номер ревизии этого не доказывают.
+
+Для регрессий без VPS есть стенды: `make e2e-node` (агент ↔ панель), `make e2e-provisioning`
+(SSH-провижининг в sandbox), `make e2e-dataplane` (реальный Xray client→entry→exit на loopback).
+
+### 7. Типовые ошибки
+
+| Симптом | Причина | Что делать |
+|---|---|---|
+| `400 routing_not_ready`, `site_rule_unknown_exit` | правило ссылается на удалённый выход | перевести правило на живой выход или удалить правило |
+| `409 exit_in_use` | выход используется правилами/группами | переназначить ссылки, затем удалять |
+| Узел `online`, `revision_id` не растёт | упал туннель 18080 или агент не достучался | `/tmp/tunnel-*.log`, `bash .tmp/fix-tunnels.sh`, затем `reapply` |
+| `remote port forwarding failed for listen port 18080` | sshd на узле держит порт после обрыва | `start-panel.sh` освобождает порт сам; вручную — `ss -lntp` + `kill` |
+| `GET /agent/v1/config` → `204` | у агента уже эта ревизия | норма, не ошибка |
+| apply `failed`, откат | `xray -test` или health-check не прошли | `state/apply.log`, `log/xray-error.log`; конфиг уже откатан |
+| provision `failed` на шаге artifacts | нет `artifacts/*` | `make artifacts` (+ `make artifacts-copy` для контейнера) |
+| `Connection timed out during banner exchange` | сеть/DPI до узла | повторить; для заблокированного :22 — jump-хост в `start-panel.sh` |
+| Клиент подключается, но exit IP не тот | группа/профиль указывают на другой выход | `/connection` → `group`, `default_exits`; проверить `exit_ids` группы |
+| Ссылка не подключается, порт «мёртв» | DPI режет пару IP:порт | `preferred_variant` на живой порт (`PATCH /servers/{id}`) или новый IP |
+
+### 8. Секреты и безопасность
+
+- SSH-пароли, REALITY-ключи и agent-токены шифруются Fernet и не отдаются API; не вытаскивайте
+  их из БД без необходимости и никогда не выводите в чат/логи/файлы репозитория.
+- Временные файлы — только `.tmp/` (в `.gitignore`), после работы удаляйте; пароли в скрипты
+  не хардкодьте, передавайте через окружение.
+- На узлах работайте по SSH-ключу; при задачах «только посмотреть» ограничьтесь чтением
+  (`systemctl status`, `state/state.json`, логи) — не перезапускайте сервисы без причины.
+- Узлы не открывают лишних портов: entry — 443/2096/2053/8443, interconnect — 18443.
+
+### 9. Git
+
+- Сообщения коммитов — как в истории: `fix(ops): ...`, `feat(panel): ...`, тема + тело.
+- Не коммитить: `.tmp/`, `artifacts/`, `*.db`, `.env*`, `.idea/`, `__pycache__/`.
+- Перед коммитом: `make lint` (ruff + `go vet`), при изменениях компилятора/агента — `make test`.
+- Пуш в `origin` (`git@github.com:w1do/entry-control-vpn.git`); доступ к репозиторию
+  согласуется с владельцем (deploy key с правом записи или его личный ключ).
 
 ## Конфигурация
 
