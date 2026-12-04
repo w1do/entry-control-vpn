@@ -230,7 +230,7 @@ xray активен, а с зарубежного хоста 443 открыт. �
 3. Чтобы закрепить резервный порт (IP надолго под блокировкой) — выберите «Основной профиль
    для ссылок и QR» на странице узла, либо:
    ```bash
-   curl -X PATCH "$BASE_URL/api/v1/servers/3" -H "X-CSRF-Token: $CSRF"         -H 'Content-Type: application/json' -d '{"preferred_variant":"xhttp"}'
+   curl -X PATCH "$BASE_URL/api/v1/servers/$SERVER_ID" -H "X-CSRF-Token: $CSRF"         -H 'Content-Type: application/json' -d '{"preferred_variant":"xhttp"}'
    ```
    После этого новые ссылки/QR/подписки всегда на этом порту, даже если 443 оживёт.
 4. Раздайте клиентам новый QR или ссылку подписки: старые ссылки на 443 продолжат ломаться,
@@ -240,9 +240,9 @@ xray активен, а с зарубежного хоста 443 открыт. �
 6. Быстрая проверка снаружи:
    ```bash
    # из РФ: таймаут = блок, «Connection refused» = xray не слушает
-   timeout 5 bash -c 'cat < /dev/null > /dev/tcp/195.63.138.53/443' && echo open || echo blocked
+   timeout 5 bash -c 'cat < /dev/null > /dev/tcp/<ip-узла>/443' && echo open || echo blocked
    # с другого узла/из-за рубежа: должно быть open
-   ssh root@<другой-узел> 'nc -vz 195.63.138.53 443'
+   ssh root@<другой-узел> 'nc -vz <ip-узла> 443'
    ```
 
 ## 3. Откат релиза
