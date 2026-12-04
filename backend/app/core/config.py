@@ -61,6 +61,15 @@ class Settings(BaseSettings):
     entry_health_interval_seconds: int = 120
     scheduler_enabled: bool = True
 
+    # --- panel-managed reverse tunnels ---
+    # When enabled, the panel keeps an SSH reverse tunnel per server using the
+    # stored SSH credentials: node 127.0.0.1:<remote_port> -> panel <listen_port>.
+    # This removes the need for an external tunnel script and key after restore.
+    panel_tunnels_enabled: bool = False
+    panel_tunnels_remote_port: int = 18080
+    # Port the panel itself listens on (destination of the reverse tunnel).
+    panel_listen_port: int = 8000
+
     @field_validator("encryption_key")
     @classmethod
     def _validate_encryption_key(cls, value: str) -> str:

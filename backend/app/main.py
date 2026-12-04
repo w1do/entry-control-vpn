@@ -28,6 +28,7 @@ from app.api import routing as routing_api
 from app.api import servers as servers_api
 from app.api import sites as sites_api
 from app.api import subscription as subscription_api
+from app.api import tunnels as tunnels_api
 from app.api.errors import ApiError
 from app.core.config import Settings, get_settings
 from app.core.crypto import SecretBox
@@ -61,9 +62,20 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             scheduler = setup_scheduler(app, settings)
         except Exception:  # noqa: BLE001
             log.exception("scheduler_start_failed")
+
+    tunnel_manager = None
+    if settings.panel_tunnels_enabled:
+        from app.services.tunnels import TunnelManager
+
+        tunnel_manager = TunnelManager(settings, app.state.secret_box, get_session_factory())
+        app.state.tunnel_manager = tunnel_manager
+        await tunnel_manager.start()
+
     try:
         yield
     finally:
+        if tunnel_manager is not None:
+            await tunnel_manager.stop()
         if scheduler is not None:
             scheduler.shutdown(wait=False)
         await app.state.job_runner.shutdown()
@@ -176,6 +188,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(routing_api.router)
     app.include_router(clients_api.router)
     app.include_router(backup_api.router)
+    app.include_router(tunnels_api.router)
     app.include_router(events_api.router)
     app.include_router(incidents_api.router)
     app.include_router(metrics_api.router)

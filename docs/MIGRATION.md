@@ -1,158 +1,84 @@
-# Перенос панели на другой компьютер (backup → restore)
+# Перенос панели на другой компьютер
 
-Сценарий: панель переезжает на другую Linux-машину с Docker, состояние
-(серверы, клиенты, правила, пароли) сохраняется, узлы продолжают работать через
-обратные SSH-туннели.
+Панель теперь сама открывает обратные SSH-туннели к узлам: после восстановления
+бэкапа ей нужны только SSH-креды, которые уже лежат в бэкапе. Отдельный скрипт
+туннелей и ключ на новой машине больше не нужны.
 
-## Что переносится, а что нет
+## Что переносится
 
-В JSON-бэкап панели входят:
+JSON-бэкап панели содержит:
 
 - серверы, SSH-креды и REALITY-ключи;
 - выходы, правила сайтов, профиль маршрутизации;
 - группы, клиенты, админ (хеш пароля);
-- хеши agent-токенов — узлы не нужно переустанавливать.
+- хеши agent-токенов — узлы не переустанавливаются.
 
-Не входят и переносятся отдельно:
+Не входят: метрики, аудит, история задач (очищаются при restore), TLS/домен
+(в режиме туннелей не нужны) и сама парольная фраза бэкапа.
 
-- SSH-ключ для туннелей (`~/.ssh/id_ed25519`);
-- `deploy/.env` (SECRET_KEY, ENCRYPTION_KEY, BACKUP_PASSPHRASE, PUBLIC_BASE_URL);
-- метрики, аудит, история задач (очищаются при restore);
-- TLS/домен — в этом сценарии не нужны.
+## Быстрый путь: один скрипт
 
-## Шаг 1. На текущей машине
+На новой машине нужны только Docker с compose-плагином, `curl`, `openssl` и
+файл бэкапа.
+
+### 1. На старой машине
 
 1. Настройки → «Резервная копия» → **Скачать backup**.
-   Файл `vpn-panel-backup-*.json` содержит секреты — храните его отдельно от
-   парольной фразы.
-2. Запомните `BACKUP_PASSPHRASE` из `deploy/.env` — без него файл не
-   расшифруется. При экспорте он уже задан.
-3. Скопируйте SSH-ключ, которым открываются узлы:
+2. Возьмите `BACKUP_PASSPHRASE` из `deploy/.env` — он понадобится для импорта.
+3. Остановите внешние туннели, чтобы они не боролись с новой панелью за порт
+   18080 на узлах:
 
    ```bash
-   scp ~/.ssh/id_ed25519 ~/.ssh/id_ed25519.pub user@new-host:~/.ssh/
+   pkill -f 'tunnel-supervisor' || true
+   pkill -f 'ssh -N -R 127.0.0.1:18080' || true
    ```
 
-   Либо сгенерируйте новый ключ на новой машине и добавьте его `.pub` в
-   `/root/.ssh/authorized_keys` каждого узла.
+   Саму старую панель можно оставить запущенной, пока новая не проверена.
 
-Опционально: `scp deploy/.env user@new-host:/opt/entry-control-vpn/deploy/.env`
-как основа, но см. правки в шаге 2.
-
-## Шаг 2. На новой машине: панель
-
-Требуется Docker с плагином compose и доступ в интернет (сборка образа
-скачивает Xray и geodata).
+### 2. На новой машине
 
 ```bash
 git clone git@github.com:w1do/entry-control-vpn.git /opt/entry-control-vpn
 cd /opt/entry-control-vpn
-cp deploy/.env.example deploy/.env
-chmod 600 deploy/.env
+chmod +x deploy/standalone/migrate.sh
+./deploy/standalone/migrate.sh /path/to/vpn-panel-backup.json
 ```
 
-Заполните `deploy/.env`:
+Скрипт спросит `BACKUP_PASSPHRASE` и дальше сделает всё сам:
 
-```dotenv
-ADMIN=admin@vpn.local
-PASSWORD=<любой пароль для первого входа; после restore он заменится>
+- сгенерирует `deploy/.env` (новые `SECRET_KEY`/`ENCRYPTION_KEY`, временный
+  bootstrap-пароль, `PUBLIC_BASE_URL=http://127.0.0.1:18080`,
+  `SESSION_COOKIE_SECURE=false`);
+- соберёт и поднимет `deploy/standalone/docker-compose.yml`;
+- дождётся `/healthz` и импортирует бэкап;
+- панель сама поднимет туннели к восстановленным серверам
+  (`PANEL_TUNNELS_ENABLED=true` в compose).
 
-SECRET_KEY=<openssl rand -hex 32>
-ENCRYPTION_KEY=<python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())">
-BACKUP_PASSPHRASE=<тот же, что при экспорте!>
+По окончании скрипт печатает адрес панели и временный пароль. Войдите
+**паролем из бэкапа** (тем, которым пользуетесь на старой панели) — временный
+после импорта уже не действует.
 
-PUBLIC_BASE_URL=http://127.0.0.1:18080
-SESSION_COOKIE_SECURE=false
-DATABASE_URL=sqlite+aiosqlite:////data/app.db
-```
+### 3. Доступ к интерфейсу
 
-`ENCRYPTION_KEY` может быть новым: restore перешифрует секреты под него.
-`BACKUP_PASSPHRASE` менять нельзя — иначе restore вернёт «invalid_backup».
-
-Поднимите панель:
+Панель опубликована только на loopback. С другого компьютера:
 
 ```bash
-docker compose -f deploy/standalone/docker-compose.yml up -d --build
-docker compose -f deploy/standalone/docker-compose.yml ps
-curl -fsS http://127.0.0.1:8010/healthz   # {"status":"ok","db":"ok",...}
+ssh -L 8010:127.0.0.1:8010 user@new-host
+# затем http://127.0.0.1:8010
 ```
 
-## Шаг 3. Восстановление
+## Проверка
 
-1. Откройте `http://127.0.0.1:8010` (или через SSH-проброс порта), войдите
-   `ADMIN`/`PASSWORD` из нового `.env`.
-2. Настройки → «Резервная копия» → **Восстановить из backup** → выберите файл.
-3. Панель разлогинит. Войдите паролем из бэкапа (текущий — тот, которым
-   пользуетесь сейчас).
-
-После restore панель сама пересоберёт и применит routing-ревизию.
-
-## Шаг 4. Туннели к узлам
-
-Панель слушает `127.0.0.1:8010`, узлы должны видеть её на своём
-`127.0.0.1:18080`.
-
-**Сначала погасите туннели на старой машине** — порт 18080 на каждом узле
-может быть занят только одним туннелем, и два супервизора будут бесконечно
-отбирать его друг у друга:
-
-```bash
-# на СТАРОЙ машине
-pkill -f 'tunnel-supervisor' || true
-pkill -f 'ssh -N -R 127.0.0.1:18080' || true
-```
-
-Затем на новой:
-
-```bash
-cd /opt/entry-control-vpn
-SSH_KEY=~/.ssh/id_ed25519 ./deploy/standalone/tunnels.sh
-```
-
-По умолчанию поднимаются три туннеля: `lv-entry`, `us-den`, `us-vlad`.
-Список можно переопределить:
-
-```bash
-NODES="lv-entry=168.222.255.63 us-den=45.66.164.33 us-vlad=45.66.164.9" \
-PANEL_PORT=8010 SSH_KEY=~/.ssh/id_ed25519 ./deploy/standalone/tunnels.sh
-```
-
-Для автозапуска — systemd (пути и пользователя поправьте под себя):
-
-```ini
-# /etc/systemd/system/vpn-tunnels.service
-[Unit]
-Description=VPN panel reverse SSH tunnels
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=vpn
-WorkingDirectory=/opt/entry-control-vpn
-Environment=PANEL_PORT=8010
-Environment=SSH_KEY=/home/vpn/.ssh/id_ed25519
-ExecStart=/opt/entry-control-vpn/deploy/standalone/tunnels.sh
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-```
-
-```bash
-sudo systemctl daemon-reload
-sudo systemctl enable --now vpn-tunnels
-```
-
-## Шаг 5. Проверка
-
-1. В панели: Серверы → все три узла «Онлайн», ревизия применилась.
-2. В логах туннелей нет `remote port forwarding failed`:
+1. Серверы → все узлы «Онлайн» (агенты подключаются к панели через туннели,
+   обычно в течение 30 секунд).
+2. Состояние туннелей:
 
    ```bash
-   tail -n 20 /tmp/tunnel-*.log
+   # после входа в UI (нужна сессионная cookie)
+   curl -s http://127.0.0.1:8010/api/v1/tunnels | python3 -m json.tool
    ```
+
+   У каждого сервера `state: "up"`.
 
 3. Клиентский чек (если на машине есть Python и Xray):
 
@@ -160,22 +86,33 @@ sudo systemctl enable --now vpn-tunnels
    PANEL_PASSWORD='<пароль>' python3 scripts/verify-client.py --client 2 --speed
    ```
 
-   Exit IP должен совпасть с ожидаемым выходом.
+## Если что-то пошло не так
 
-## Важные нюансы
+- **`BACKUP_PASSPHRASE` не подходит** — импорт вернёт `invalid_backup`.
+  Фраза должна быть ровно та, с которой делали экспорт.
+- **Узлы offline** — проверьте туннели: `curl /api/v1/tunnels`, логи
+  `docker compose -f deploy/standalone/docker-compose.yml logs app | grep tunnel`.
+  Частая причина — старая машина всё ещё держит 18080: погасите её туннели.
+- **Порт 8010 занят** — запустите с `--port 8011` (и пробросьте его по SSH).
+- **Повторный запуск на той же машине** — `deploy/.env` уже существует;
+  скрипт откажется перезаписывать. Для чистого переезда:
+  `docker compose -f deploy/standalone/docker-compose.yml down -v` (удалит
+  том с БД) и запустите снова, либо используйте ручной путь ниже.
 
-- **Адрес панели для агентов не меняется.** Узлы уже настроены на
-  `http://127.0.0.1:18080`; пока туннели подняты, они сами станут online.
-  Если поменять `PUBLIC_BASE_URL`, старые узлы продолжат ходить на старый
-  адрес, а новые получат новый — так делать не нужно без перепровижининга.
-- **Туннели — единственное, чего нет в бэкапе.** Без них restore выглядит
-  успешным, но узлы будут offline.
-- **Порт 8010:** панель опубликована только на loopback. Для доступа с другого
-  компьютера используйте SSH-проброс:
-  `ssh -L 8010:127.0.0.1:8010 user@new-host`.
-- **Старую панель не выключайте**, пока новая не проверена, но её туннели
-  погасите перед запуском новых (см. шаг 4). Обе панели не должны одновременно
-  принимать агентов: туннели на узлах борются за один порт 18080. После
-  проверки новую панель можно оставить, старую — выключить совсем.
-- Бэкап содержит SSH-пароли и REALITY-ключи (зашифрованы парольной фразой).
-  Не кладите его в git и не пересылайте вместе с паролем.
+## Ручной путь (без скрипта)
+
+1. `cp deploy/.env.example deploy/.env`, заполните `ADMIN`, `PASSWORD`,
+   `SECRET_KEY`, `ENCRYPTION_KEY`, `BACKUP_PASSPHRASE`;
+   `PUBLIC_BASE_URL=http://127.0.0.1:18080`, `SESSION_COOKIE_SECURE=false`.
+2. `docker compose -f deploy/standalone/docker-compose.yml up -d --build`.
+3. Войдите в UI и восстановите бэкап через Настройки → «Резервная копия».
+4. Перезайдите паролем из бэкапа.
+
+## Важно
+
+- `BACKUP_PASSPHRASE` обязателен: без него секреты в файле не расшифровать.
+  Храните файл и фразу отдельно.
+- Две панели не должны одновременно держать туннели к одним узлам: порт 18080
+  на узле один. Перед запуском новой панели погасите туннели старой.
+- `deploy/.env` содержит `SECRET_KEY`, `ENCRYPTION_KEY` и
+  `BACKUP_PASSPHRASE`; после переезда сохраните его.

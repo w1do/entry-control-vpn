@@ -27,6 +27,13 @@ services:
     env_file:
       - ../.env
 
+    # The panel opens the reverse tunnels to the nodes itself (using the SSH
+    # credentials restored from the backup), so no external script/key is
+    # needed on a fresh host.
+    environment:
+      PANEL_TUNNELS_ENABLED: "true"
+      PANEL_LISTEN_PORT: "8000"
+
     ports:
       - "127.0.0.1:8010:8000"
 
