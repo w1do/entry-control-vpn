@@ -10,11 +10,21 @@ from app.models.routing import (
     SiteRule,
 )
 from app.models.servers import Server, ServerConfig, ServerSecret
+from app.models.tunnels import (
+    CloudflareConnector,
+    CloudflareServer,
+    CloudflareSettings,
+    CloudflareTunnel,
+)
 
 __all__ = [
     "AuthSession",
     "Base",
     "Client",
+    "CloudflareConnector",
+    "CloudflareServer",
+    "CloudflareSettings",
+    "CloudflareTunnel",
     "Event",
     "Exit",
     "Incident",

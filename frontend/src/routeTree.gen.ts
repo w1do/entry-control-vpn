@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from "./routes/__root"
 import { Route as IndexRouteImport } from "./routes/index"
 import { Route as AppRouteImport } from "./routes/_app"
 import { Route as LoginRouteImport } from "./routes/login"
+import { Route as AppCloudflareTunnelsRouteImport } from "./routes/_app/cloudflare-tunnels"
 import { Route as AppDashboardRouteImport } from "./routes/_app/dashboard"
 import { Route as AppExitsRouteImport } from "./routes/_app/exits"
 import { Route as AppGroupsRouteImport } from "./routes/_app/groups"
@@ -36,6 +37,11 @@ const LoginRoute = LoginRouteImport.update({
   id: "/login",
   path: "/login",
   getParentRoute: () => rootRouteImport,
+} as any)
+const AppCloudflareTunnelsRoute = AppCloudflareTunnelsRouteImport.update({
+  id: "/cloudflare-tunnels",
+  path: "/cloudflare-tunnels",
+  getParentRoute: () => AppRoute,
 } as any)
 const AppDashboardRoute = AppDashboardRouteImport.update({
   id: "/dashboard",
@@ -91,6 +97,7 @@ const AppServersNewRoute = AppServersNewRouteImport.update({
 export interface FileRoutesByFullPath {
   "/": typeof IndexRoute
   "/login": typeof LoginRoute
+  "/cloudflare-tunnels": typeof AppCloudflareTunnelsRoute
   "/dashboard": typeof AppDashboardRoute
   "/exits": typeof AppExitsRoute
   "/groups": typeof AppGroupsRoute
@@ -105,6 +112,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   "/": typeof IndexRoute
   "/login": typeof LoginRoute
+  "/cloudflare-tunnels": typeof AppCloudflareTunnelsRoute
   "/dashboard": typeof AppDashboardRoute
   "/exits": typeof AppExitsRoute
   "/groups": typeof AppGroupsRoute
@@ -121,6 +129,7 @@ export interface FileRoutesById {
   "/": typeof IndexRoute
   "/_app": typeof AppRouteWithChildren
   "/login": typeof LoginRoute
+  "/_app/cloudflare-tunnels": typeof AppCloudflareTunnelsRoute
   "/_app/dashboard": typeof AppDashboardRoute
   "/_app/exits": typeof AppExitsRoute
   "/_app/groups": typeof AppGroupsRoute
@@ -137,6 +146,7 @@ export interface FileRouteTypes {
   fullPaths:
     | "/"
     | "/login"
+    | "/cloudflare-tunnels"
     | "/dashboard"
     | "/exits"
     | "/groups"
@@ -151,6 +161,7 @@ export interface FileRouteTypes {
   to:
     | "/"
     | "/login"
+    | "/cloudflare-tunnels"
     | "/dashboard"
     | "/exits"
     | "/groups"
@@ -166,6 +177,7 @@ export interface FileRouteTypes {
     | "/"
     | "/_app"
     | "/login"
+    | "/_app/cloudflare-tunnels"
     | "/_app/dashboard"
     | "/_app/exits"
     | "/_app/groups"
@@ -206,6 +218,13 @@ declare module "@tanstack/react-router" {
       fullPath: "/login"
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    "/_app/cloudflare-tunnels": {
+      id: "/_app/cloudflare-tunnels"
+      path: "/cloudflare-tunnels"
+      fullPath: "/cloudflare-tunnels"
+      preLoaderRoute: typeof AppCloudflareTunnelsRouteImport
+      parentRoute: typeof AppRoute
     }
     "/_app/dashboard": {
       id: "/_app/dashboard"
@@ -281,6 +300,7 @@ declare module "@tanstack/react-router" {
 }
 
 interface AppRouteChildren {
+  AppCloudflareTunnelsRoute: typeof AppCloudflareTunnelsRoute
   AppDashboardRoute: typeof AppDashboardRoute
   AppExitsRoute: typeof AppExitsRoute
   AppGroupsRoute: typeof AppGroupsRoute
@@ -294,6 +314,7 @@ interface AppRouteChildren {
 }
 
 const AppRouteChildren: AppRouteChildren = {
+  AppCloudflareTunnelsRoute: AppCloudflareTunnelsRoute,
   AppDashboardRoute: AppDashboardRoute,
   AppExitsRoute: AppExitsRoute,
   AppGroupsRoute: AppGroupsRoute,

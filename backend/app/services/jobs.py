@@ -130,7 +130,7 @@ async def stream_job_events(
             ).all()
             for event in events:
                 last_seq = event.seq
-                yield {"id": event.seq, "event": "progress", "data": event_to_dict(event)}
+                yield {"id": str(event.seq), "event": "progress", "data": event_to_dict(event)}
             if job.status in TERMINAL_STATUSES:
                 yield {"event": "done", "data": job_to_dict(job)}
                 return

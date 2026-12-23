@@ -239,6 +239,30 @@ export function jobStatusLabel(status: string): string {
   return map[status] ?? status;
 }
 
+export function cloudflareTunnelStatusLabel(status: string): string {
+  const map: Record<string, string> = {
+    creating: "Создаётся",
+    active: "Активен",
+    degraded: "Не отвечает",
+    awaiting_connector: "Ждёт подключения коннектора",
+    paused: "Приостановлен",
+    stopped: "Остановлен",
+    deleting: "Удаляется",
+    cleanup_required: "Требует очистки",
+  };
+  return map[status] ?? status;
+}
+
+export function cloudflareConnectorStatusLabel(status: string): string {
+  const map: Record<string, string> = {
+    installing: "Устанавливается",
+    active: "Подключён",
+    failed: "Ошибка",
+    removing: "Убирается",
+  };
+  return map[status] ?? status;
+}
+
 export function ruPlural(count: number, one: string, few: string, many: string): string {
   const mod10 = count % 10;
   const mod100 = count % 100;

@@ -9,6 +9,20 @@ import type {
   ClientLinkResponse,
   ClientStats,
   ClientUpdateRequest,
+  CloudflareConnectorCommand,
+  CloudflareConnectorJobResponse,
+  CloudflareOperation,
+  CloudflarePortProbeRequest,
+  CloudflarePortProbeResponse,
+  CloudflarePortsResponse,
+  CloudflareSettings,
+  CloudflareSettingsUpdate,
+  CloudflareTunnel,
+  CloudflareTunnelAction,
+  CloudflareTunnelActionResponse,
+  CloudflareTunnelCreateRequest,
+  CloudflareTunnelCreateResponse,
+  CloudflareTunnelJobResponse,
   DeleteServerResponse,
   Exit,
   ExitCreateRequest,
@@ -363,6 +377,66 @@ export const api = {
   jobs: {
     get: (id: number | string) => apiRequest<Job>(`/jobs/${id}`),
     list: (serverId?: number) => apiRequest<Job[]>("/jobs", { query: { server_id: serverId } }),
+  },
+  cloudflareTunnels: {
+    list: () => apiRequest<CloudflareTunnel[]>("/cloudflare-tunnels"),
+    get: (id: number) => apiRequest<CloudflareTunnel>(`/cloudflare-tunnels/${id}`),
+    settings: () => apiRequest<CloudflareSettings>("/cloudflare-tunnels/settings"),
+    saveSettings: (payload: CloudflareSettingsUpdate) =>
+      apiRequest<CloudflareSettings>("/cloudflare-tunnels/settings", { method: "PUT", body: payload }),
+    checkSettings: () =>
+      apiRequest<CloudflareSettings>("/cloudflare-tunnels/settings/check", { method: "POST" }),
+    ports: (serverId: number) =>
+      apiRequest<CloudflarePortsResponse>("/cloudflare-tunnels/ports", {
+        query: { server_id: serverId },
+      }),
+    probePort: (payload: CloudflarePortProbeRequest) =>
+      apiRequest<CloudflarePortProbeResponse>("/cloudflare-tunnels/probe", {
+        method: "POST",
+        body: payload,
+      }),
+    create: (payload: CloudflareTunnelCreateRequest) =>
+      apiRequest<CloudflareTunnelCreateResponse>("/cloudflare-tunnels", {
+        method: "POST",
+        body: payload,
+      }),
+    action: (id: number, action: CloudflareTunnelAction) =>
+      apiRequest<CloudflareTunnelActionResponse>(`/cloudflare-tunnels/${id}/actions`, {
+        method: "POST",
+        body: { action },
+      }),
+    check: (id: number) =>
+      apiRequest<CloudflareTunnelActionResponse>(`/cloudflare-tunnels/${id}/check`, {
+        method: "POST",
+      }),
+    remove: (id: number, confirmName: string) =>
+      apiRequest<CloudflareTunnelJobResponse>(`/cloudflare-tunnels/${id}`, {
+        method: "DELETE",
+        body: { confirm_name: confirmName },
+      }),
+    cleanup: (id: number) =>
+      apiRequest<CloudflareTunnelJobResponse>(`/cloudflare-tunnels/${id}/cleanup`, {
+        method: "POST",
+      }),
+    operations: (id: number, limit = 50) =>
+      apiRequest<CloudflareOperation[]>(`/cloudflare-tunnels/${id}/operations`, {
+        query: { limit },
+      }),
+    /** Токен коннектора и готовые команды запуска: токен приходит только здесь. */
+    connectorCommand: (id: number) =>
+      apiRequest<CloudflareConnectorCommand>(`/cloudflare-tunnels/${id}/connector-command`, {
+        method: "POST",
+      }),
+    addConnector: (id: number, serverId: number) =>
+      apiRequest<CloudflareConnectorJobResponse>(`/cloudflare-tunnels/${id}/connectors`, {
+        method: "POST",
+        body: { server_id: serverId },
+      }),
+    removeConnector: (id: number, serverId: number) =>
+      apiRequest<CloudflareConnectorJobResponse>(
+        `/cloudflare-tunnels/${id}/connectors/${serverId}`,
+        { method: "DELETE" },
+      ),
   },
   incidents: {
     list: () => apiRequest<Incident[]>("/incidents"),

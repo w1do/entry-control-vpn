@@ -1,4 +1,5 @@
 import {
+  Cloud,
   FolderTree,
   Gauge,
   Globe2,
@@ -22,6 +23,12 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { to: "/dashboard", label: "Дашборд", icon: Gauge, match: (path) => path === "/dashboard" },
   { to: "/servers", label: "Серверы", icon: Server, match: (path) => path.startsWith("/servers") },
+  {
+    to: "/cloudflare-tunnels",
+    label: "Туннели",
+    icon: Cloud,
+    match: (path) => path.startsWith("/cloudflare-tunnels"),
+  },
   { to: "/exits", label: "Выходы", icon: Waypoints, match: (path) => path.startsWith("/exits") },
   { to: "/groups", label: "Группы", icon: FolderTree, match: (path) => path.startsWith("/groups") },
   { to: "/sites", label: "Сайты", icon: Globe2, match: (path) => path.startsWith("/sites") },

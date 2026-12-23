@@ -136,6 +136,138 @@ backend/
 - `GET /api/v1/incidents`, `POST /api/v1/incidents/{id}/ack`, `POST /api/v1/incidents/{id}/resolve`.
 - `GET /healthz` → `{status:"ok",db:"ok",version}`; `GET /metrics` (Bearer `METRICS_TOKEN`); `GET /sub/{token}` (публичный).
 
+### 2.3.1 Cloudflare-туннели (раздел «Туннели»)
+
+Существующий `GET /api/v1/tunnels` — служебные reverse-SSH туннели панели, он не менялся.
+Публикация портов через Cloudflare живёт под `/api/v1/cloudflare-tunnels` (все мутации — с CSRF).
+
+Два вида туннеля (`kind`):
+
+- `server` — `server_id` задан. Один **remotely-managed** Cloudflare-туннель на сервер
+  (`config_src="cloudflare"`): ingress лежит в Cloudflare (`GET|PUT
+  /accounts/{id}/cfd_tunnel/{tunnel_id}/configurations`), на узле только бинарь `cloudflared`,
+  `/etc/cloudflared/token.env` (0600, `TUNNEL_TOKEN=...`) и юнит `cloudflared.service`
+  (`ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate run`); `config.yml` и
+  `credentials.json` не создаются. Каждый туннель панели — ingress-строка `hostname → origin`
+  плюс CNAME в зоне.
+- `external` — `server_id: null`. CF-туннель без сервера панели: создаются туннель, DNS и
+  ingress, SSH не используется, коннектор оператор запускает на своём компьютере/любой машине
+  командой из `connector-command`. Имя CF-туннеля — `panel-ext-<slug>`.
+- `config_src="local"` — строки, созданные первой версией раздела: `config.yml` и
+  `credentials.json` на узле. Они продолжают работать, управляться и удаляться по старой ветке,
+  но команда коннектора для них недоступна (409 `connector_not_supported`).
+
+`Tunnel` =
+`{id,name,slug,kind,config_src,hostname,url,server_id,server_name,port,origin_url,status,error,connections,connectors,created_at,updated_at}`
+- `kind` — `server|external`; `config_src` — `local|cloudflare`.
+- `origin_url` — адрес, куда `cloudflared` отправляет запрос: сохранённый `origin_url` или
+  `http://127.0.0.1:<port>`.
+- `url` = `https://<hostname>`; у external `server_id`/`server_name` = `null`.
+- `connections` — число живых соединений коннекторов из последней проверки (`null`, если проверки
+  ещё не было).
+- `connectors` = `[{server_id,server_name,status,last_error}]`, `status` ∈
+  `installing|active|failed|removing`; основной коннектор сервера туннеля входит в список.
+- Статусы: `creating|active|degraded|awaiting_connector|paused|stopped|deleting|cleanup_required`.
+
+- `GET /api/v1/cloudflare-tunnels` → `[Tunnel]`.
+- `GET /api/v1/cloudflare-tunnels/settings` →
+  `{configured,token_valid,api_token_masked,zone_id,zone_name,account_id,last_checked_at,last_error}`;
+  токен только маскированный (`****abcd`), открытый не возвращается никогда.
+- `PUT /api/v1/cloudflare-tunnels/settings` `{api_token?,zone_id?}` → объект как у GET. Токен проверяется
+  через Cloudflare API; без токена и без сохранённого ранее — `cloudflare_token_missing`, отклонённый
+  токен — `cloudflare_token_invalid`.
+- `POST /api/v1/cloudflare-tunnels/settings/check` → повторная проверка сохранённого токена.
+- `GET /api/v1/cloudflare-tunnels/ports?server_id=N` →
+  `{server_id,ports:[{port,address,process,system}],filtered,warnings:[]}`; системные порты/демоны
+  отфильтрованы, при пустом списке фронтенд предлагает ручной ввод порта.
+- `POST /api/v1/cloudflare-tunnels/probe` `{server_id,port}` (CSRF) →
+  `{server_id,port,http_code,reachable,detail,warnings:[]}` — pre-flight мастера: по SSH выполняется
+  `curl -sS -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:<port>/`. `http_code=0` и
+  `reachable=false` означают, что приложение на порту не отвечает и опубликованный адрес вернёт 502;
+  это предупреждение, создание не блокируется. `detail` — stderr curl для диагностики.
+  Для external-туннеля probe порта не делается (нет сервера панели).
+- `POST /api/v1/cloudflare-tunnels` `{name,port,server_id?,origin_url?}` → 202
+  `{tunnel:Tunnel,job_id,status}`. `server_id: null`/отсутствует → external; `origin_url`
+  (`http://`/`https://`, хвостовой `/` срезается) заменяет `http://127.0.0.1:<port>` в ingress.
+  Асинхронная задача `tunnel_create`: туннель в Cloudflare с `config_src=cloudflare`, токен
+  коннектора, DNS, ingress через `PUT configurations`, для server-туннеля — установка cloudflared
+  и запуск по токену, затем post-flight-проверка (шаг `verify`). Прогресс —
+  `GET /api/v1/jobs/{job_id}` / SSE `/api/v1/jobs/{job_id}/stream`.
+  Ошибки: `invalid_name`, `invalid_request`, `invalid_port`, `invalid_origin_url`, `port_reserved`
+  (400, `port < 1024` для server-туннеля без `origin_url`; для external не применяется),
+  `server_not_found`, `server_unavailable`, `cloudflare_token_missing`, `cloudflare_token_invalid`,
+  `cloudflare_zone_missing`, `tunnel_name_taken` (409; имя уникально в пределах сервера или среди
+  external-туннелей).
+- `GET /api/v1/cloudflare-tunnels/{id}` → `Tunnel` | 404 `tunnel_not_found`.
+- `POST /api/v1/cloudflare-tunnels/{id}/actions` `{action:"pause"|"resume"|"stop"}` → 200 `{tunnel:Tunnel}`.
+  Для `config_src=cloudflare` ingress меняется в Cloudflare: `pause` убирает маршрут (остаётся
+  `http_status:404`, DNS сохранён), `resume` возвращает маршрут и пересчитывает статус проверкой,
+  `stop` для server-туннеля гасит `cloudflared.service` на узле (все активные туннели сервера →
+  `stopped`), для external — снимает маршрут. Для `config_src=local` — прежняя ветка
+  (`config.yml` на узле). При недоступности SSH статус не меняется: 502 `host_unreachable`/
+  `auth_failed`/`ssh_command_failed`; недопустимое состояние — 409 `invalid_state`.
+- `POST /api/v1/cloudflare-tunnels/{id}/check` (CSRF) → 200 `{tunnel:Tunnel}`. Синхронно повторяет
+  проверку коннектора и адреса и переводит туннель между `active`/`degraded`/
+  `awaiting_connector`; туннели в `creating`/`deleting`/`paused`/`stopped` не трогает — 409
+  `invalid_state`. Без токена — 400 `cloudflare_token_missing`/`cloudflare_token_invalid`/
+  `cloudflare_zone_missing`.
+- `DELETE /api/v1/cloudflare-tunnels/{id}` `{confirm_name}` → 202 `{tunnel_id,job_id,status:"deleting"}`.
+  Задача `tunnel_delete` для remotely-managed: DNS → ingress (для последнего туннеля сервиса —
+  снятие юнита и `token.env`) → юниты и записи всех дополнительных коннекторов →
+  `DELETE /cfd_tunnel/{id}/connections` → удаление CF-туннеля. Ошибки: 400 `confirm_mismatch`,
+  409 `invalid_state`.
+- `POST /api/v1/cloudflare-tunnels/{id}/cleanup` → 202 `{tunnel_id,job_id}`; повтор идемпотентной
+  очистки для статуса `cleanup_required` (409 `cleanup_not_required`).
+- `GET /api/v1/cloudflare-tunnels/{id}/operations?limit=50` → журнал задач туннеля:
+  `[{id,action,status,progress,error,created_at,started_at,finished_at,duration_ms,steps:[{seq,ts,level,step,message,data}]}]`.
+  Токен коннектора в журнал не попадает никогда.
+
+**Запуск коннектора где угодно** (CSRF):
+
+- `POST /api/v1/cloudflare-tunnels/{id}/connector-command` →
+  `{tunnel_id,hostname,origin_url,token,commands:{docker,docker_compose,linux_systemd,windows,macos},notes:[]}`.
+  `token` — токен коннектора Cloudflare; это **единственный** ответ API, где он возвращается
+  (в БД шифруется Fernet). Готовые команды: docker (`docker run -d --name cloudflared-<slug>
+  --restart unless-stopped --network host cloudflare/cloudflared:latest tunnel --no-autoupdate run
+  --token <TOKEN>`), compose, linux (`curl` бинаря + `cloudflared service install <TOKEN>`),
+  windows (`cloudflared.exe service install <TOKEN>`), macos (`brew install cloudflared` +
+  `cloudflared service install <TOKEN>`). `notes` поясняют, что приложение должно отвечать по
+  `origin_url` на каждой машине с коннектором (CF балансирует между ними) и что Docker Desktop
+  (Windows/macOS) не умеет `--network host` — нужен `http://host.docker.internal:<port>`.
+  Для `config_src=local` — 409 `connector_not_supported` («пересоздайте туннель»).
+  Аудит: событие `cloudflare_tunnel_connector_command` с `{tunnel_id,hostname}`, без токена.
+
+**Дополнительные коннекторы** (тот же CF-туннель на других серверах панели; CSRF на мутациях):
+
+- `GET /api/v1/cloudflare-tunnels/{id}/connectors` → `{tunnel_id,connectors:[{server_id,server_name,status,last_error}]}`.
+- `POST /api/v1/cloudflare-tunnels/{id}/connectors` `{server_id}` → 202
+  `{tunnel_id,server_id,job_id,status}`; задача `tunnel_connector_add` (SSH, установка cloudflared и
+  юнита по токену, ожидание соединения в Cloudflare). 409: `connector_is_primary` (основной сервер
+  туннеля), `connector_exists` (дубликат), `connector_server_conflict` (у сервера свой
+  Cloudflare-туннель — `cloudflared.service` занят), `connector_server_busy` (сервер уже обслуживает
+  коннектор другого туннеля), `connector_not_supported` (`config_src=local` или сервис не создан);
+  404 `server_not_found`, `tunnel_not_found`; 409 `server_unavailable`.
+- `DELETE /api/v1/cloudflare-tunnels/{id}/connectors/{server_id}` → 202
+  `{tunnel_id,server_id,job_id,status}`; задача `tunnel_connector_remove` (`systemctl disable --now`,
+  удаление юнита и `token.env`, удаление записи). 409 `connector_is_primary`, 404
+  `connector_not_found`/`server_not_found`.
+
+**`active` = адрес реально отвечает.** После создания задача ждёт до 20 с, пока Cloudflare покажет
+коннектор (`GET /accounts/{account_id}/cfd_tunnel/{tunnel_id}`, поле `connections`), и до трёх раз
+(таймаут 10 с) запрашивает `https://<hostname>/`. Ответ 2xx–4xx — туннель `active`,
+`error=null`; ответ 5xx (502/521–524/530 — Cloudflare отдаёт его, когда origin не отвечает) —
+`degraded` с текстом причины: для server-туннеля «Origin не отвечает на порту N узла…», для
+external — «Origin <origin_url> не отвечает: HTTP 502…». **External-туннель без коннектора —
+`awaiting_connector`, это не ошибка** (`error=null`): коннектор ещё не запущен оператором.
+Server-туннель без коннектора — `degraded` («cloudflared не подключён…»). Задача при любом
+исходе завершается `succeeded` и в `result` отдаёт `{tunnel_id,hostname,url,status,connections,warning}`.
+Раз в 5 минут планировщик (`cloudflare_tunnel_health`) перепроверяет туннели в `active`/`degraded`/
+`awaiting_connector` (без ожидания коннектора, одна попытка HTTP) и обновляет статус — как только
+коннектор подключился и адрес отвечает, `awaiting_connector` сам становится `active`; недоступный
+Cloudflare API или отсутствующий токен только логируются. Вручную — `POST /{id}/check`.
+Пока задача `tunnel_create` не завершена, `hostname`/`slug` предварительные: при занятом DNS-имени
+job добавляет числовой суффикс — после `done` перечитайте туннель или список.
+
 ### 2.4 Agent API (Bearer agent-token; панель хранит sha256)
 
 - `POST /agent/v1/register` `{agent_version,xray_version,hostname,os,arch,capabilities}[]` → `{server_id, revision:"pending"}`.

@@ -24,6 +24,14 @@ export const queryKeys = {
   job: (id: number | string) => ["jobs", "detail", String(id)] as const,
   events: ["events"] as const,
   health: ["health"] as const,
+  cloudflareTunnels: ["cloudflare-tunnels", "list"] as const,
+  cloudflareSettings: ["cloudflare-tunnels", "settings"] as const,
+  cloudflarePorts: (serverId: number | null) =>
+    ["cloudflare-tunnels", "ports", serverId ?? "none"] as const,
+  cloudflarePortProbe: (serverId: number | null, port: number | null) =>
+    ["cloudflare-tunnels", "probe", serverId ?? "none", port ?? "none"] as const,
+  cloudflareOperations: (tunnelId: number | null) =>
+    ["cloudflare-tunnels", tunnelId ?? "none", "operations"] as const,
 };
 
 export const meQuery = queryOptions({
@@ -165,6 +173,57 @@ export const healthQuery = queryOptions({
   refetchInterval: 60_000,
   retry: false,
 });
+
+const TUNNELS_ACTIVE_POLL_MS = 5_000;
+const TUNNELS_IDLE_POLL_MS = 30_000;
+
+/** Статусы, пока которых список опрашивается чаще: создание, ожидание коннектора, сбой. */
+const TUNNELS_FOLLOW_STATUSES = new Set(["creating", "deleting", "awaiting_connector", "degraded"]);
+
+/** Список туннелей; пока есть «неживые» статусы — опрос чаще, чтобы поймать смену статуса. */
+export const cloudflareTunnelsQuery = queryOptions({
+  queryKey: queryKeys.cloudflareTunnels,
+  queryFn: () => api.cloudflareTunnels.list(),
+  refetchInterval: (query) =>
+    (query.state.data ?? []).some((tunnel) => TUNNELS_FOLLOW_STATUSES.has(tunnel.status))
+      ? TUNNELS_ACTIVE_POLL_MS
+      : TUNNELS_IDLE_POLL_MS,
+});
+
+export const cloudflareSettingsQuery = queryOptions({
+  queryKey: queryKeys.cloudflareSettings,
+  queryFn: () => api.cloudflareTunnels.settings(),
+  staleTime: 30_000,
+  retry: false,
+});
+
+export const cloudflarePortsQuery = (serverId: number | null) =>
+  queryOptions({
+    queryKey: queryKeys.cloudflarePorts(serverId),
+    queryFn: () => api.cloudflareTunnels.ports(serverId as number),
+    enabled: serverId !== null,
+    staleTime: 15_000,
+    retry: false,
+  });
+
+/** Pre-flight: отвечает ли приложение на порту узла (иначе адрес вернёт 502). */
+export const cloudflarePortProbeQuery = (serverId: number | null, port: number | null) =>
+  queryOptions({
+    queryKey: queryKeys.cloudflarePortProbe(serverId, port),
+    queryFn: () =>
+      api.cloudflareTunnels.probePort({ server_id: serverId as number, port: port as number }),
+    enabled: serverId !== null && port !== null,
+    staleTime: 15_000,
+    retry: false,
+  });
+
+export const cloudflareOperationsQuery = (tunnelId: number | null) =>
+  queryOptions({
+    queryKey: queryKeys.cloudflareOperations(tunnelId),
+    queryFn: () => api.cloudflareTunnels.operations(tunnelId as number),
+    enabled: tunnelId !== null,
+    staleTime: 10_000,
+  });
 
 export interface RoutingStatus {
   ready: boolean;

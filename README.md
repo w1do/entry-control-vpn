@@ -27,8 +27,14 @@ rollback). Узлы автономны: при недоступности пан
 | Правила сайтов | домены/geosite → упорядоченный allowlist выходов; недоступность всех разрешённых = `block` (fail-closed), без «попробуем другой» и без direct |
 | RU-direct | российские домены и IP всегда напрямую: в умном профиле — с устройства, в полном туннеле — с entry, но никогда через выход |
 | Клиенты | VLESS-uuid, QR, `vless://`-ссылка, умный профиль (sing-box / Clash Meta) с RU-bypass, подписка `/sub/{token}`, лимиты трафика |
+| Туннели (Cloudflare) | публикация локального порта сервера постоянным HTTPS-адресом `<slug>.<домен>`: установка `cloudflared` по SSH, один сервис и один туннель на сервер, pause/resume/stop, удаление с полной очисткой и повтором при частичном сбое |
 | Наблюдаемость | трафик по узлам/клиентам, соединения, ошибки routing_blocked/protocol_rejected/xray_error, uptime, инциденты, Prometheus `/metrics` |
 | Единственный админ | bootstrap из `.env`, Argon2id, opaque cookie-сессии, CSRF, rate limit, журнал безопасности |
+
+Раздел «Туннели» требует одного API-токена Cloudflare (Account → Cloudflare Tunnel: Edit,
+Zone → DNS: Edit, Zone → Zone: Read) и SSH-доступа к серверу с root/`sudo -n` и исходящим
+HTTPS на GitHub и Cloudflare. Публикуемый сервис получает постоянный публичный адрес **без
+аутентификации** — выбирайте только нужные порты. Процедуры — [docs/RUNBOOK.md](docs/RUNBOOK.md) §9.
 
 ## Как это выглядит
 
@@ -448,7 +454,7 @@ SSH/REALITY-секреты. Храните его отдельно от резе
 | [docs/DEPLOY-AGENT.md](docs/DEPLOY-AGENT.md) | runbook для агента: развернуть/перенести панель на новом хосте, туннели, проверка, типовые ошибки |
 | [docs/MIGRATION.md](docs/MIGRATION.md) | перенос панели через backup/restore |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | компоненты, потоки данных, маршрутизация, БД, безопасность |
-| [docs/RUNBOOK.md](docs/RUNBOOK.md) | деградации, откат релиза, бэкап/восстановление, «узел не удалился», ротация ключей |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | деградации, откат релиза, бэкап/восстановление, «узел не удалился», ротация ключей, Cloudflare-туннели |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | контракт между backend/compiler/agent/frontend/deploy (зона Lead) |
 | [openspec/](openspec/) | proposal, design, capability-спеки, research |
 

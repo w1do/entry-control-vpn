@@ -8,6 +8,7 @@ on exit.  Jobs:
 * metrics_aggregate (every 60 s) - 15s -> 1m -> 5m -> 1h rollup;
 * metrics_purge (hourly) - retention cleanup;
 * health_monitor (every 30 s) - server/exit incidents, see health_monitor.py.
+* cloudflare_tunnel_health (every 5 min) - active/degraded tunnels answer check.
 
 Each job opens its own session from app.core.db.get_session_factory and commits;
 failures are logged and never kill the scheduler.
@@ -28,6 +29,7 @@ from app.core.logging import get_logger
 from app.core.timeutils import ensure_utc, utcnow
 from app.models.routing import Exit
 from app.models.servers import Server
+from app.services.cloudflare_tunnels import refresh_tunnel_statuses
 from app.services.entry_health import refresh_entry_health
 from app.services.exit_health import check_exit
 from app.services.health_monitor import run_health_monitor
@@ -39,6 +41,7 @@ MARK_OFFLINE_SECONDS = 30
 AGGREGATE_SECONDS = 60
 PURGE_SECONDS = 3600
 HEALTH_MONITOR_SECONDS = 30
+CLOUDFLARE_TUNNEL_CHECK_SECONDS = 300
 
 JOB_IDS = (
     "mark_offline",
@@ -47,6 +50,7 @@ JOB_IDS = (
     "health_monitor",
     "exit_health",
     "entry_health",
+    "cloudflare_tunnel_health",
 )
 
 
@@ -199,6 +203,25 @@ def setup_scheduler(app: FastAPI, settings: Settings) -> AsyncIOScheduler:
         max_instances=1,
         coalesce=True,
         next_run_time=utcnow() + timedelta(seconds=15),
+    )
+
+    async def job_cloudflare_tunnel_health() -> None:
+        try:
+            async with get_session_factory()() as session:
+                summary = await refresh_tunnel_statuses(session, app.state.secret_box)
+            if summary["degraded"]:
+                log.warning("cloudflare_tunnels_degraded", extra={"data": summary})
+        except Exception:  # noqa: BLE001 - missing token or unreachable API must not crash
+            _log_job_failure("cloudflare_tunnel_health")
+
+    scheduler.add_job(
+        job_cloudflare_tunnel_health,
+        "interval",
+        seconds=CLOUDFLARE_TUNNEL_CHECK_SECONDS,
+        id="cloudflare_tunnel_health",
+        max_instances=1,
+        coalesce=True,
+        next_run_time=utcnow() + timedelta(seconds=30),
     )
     scheduler.start()
     app.state.scheduler = scheduler

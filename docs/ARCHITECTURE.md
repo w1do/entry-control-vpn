@@ -75,17 +75,19 @@ backend/
                        lifespan (engine, bootstrap админа, scheduler), SPA-fallback
     api/               auth, servers, exits, sites, routing, clients, jobs, agent,
                        subscription, health, metrics (Prometheus), events (аудит),
-                       incidents (list/ack/resolve), deps (сессия/CSRF/agent-token), errors
+                       incidents (list/ack/resolve), cloudflare-tunnels,
+                       deps (сессия/CSRF/agent-token), errors
     core/              config (pydantic-settings), db (async engine/session),
                        security (Argon2id, opaque-сессии, CSRF, токены), crypto
                        (Fernet/MultiFernet), logging (JSON + redaction), timeutils
-    models/            SQLAlchemy 2 Declarative: auth, servers, routing, ops
+    models/            SQLAlchemy 2 Declarative: auth, servers, routing, ops, tunnels
     schemas/           Pydantic v2 DTO запросов/ответов
     services/          auth, audit, jobs (в БД + SSE), ssh (asyncssh), provisioning
                        (bootstrap узла), runner (раскатка ревизий), reality (x25519,
                        shortId), links (vless:// и клиентские профили), presets,
                        rate_limit, metrics_agg (свёртка/retention/uptime),
-                       health_monitor (инциденты), scheduler_setup (APScheduler jobs)
+                       health_monitor (инциденты), scheduler_setup (APScheduler jobs),
+                       cloudflare (Cloudflare API), cloudflare_tunnels (публикация портов)
     compiler/          детерминированная генерация конфигов Xray (см. §4)
     static/            сюда Dockerfile кладёт собранный frontend/dist
   alembic/             миграции (entrypoint: alembic upgrade head)
@@ -211,6 +213,42 @@ API инцидентов: `GET /api/v1/incidents`, `POST .../{id}/ack|resolve`.
 неугадываемый токен (только SHA-256 в БД), формат выбирается по `User-Agent`, заголовки
 `Subscription-Userinfo`/Profile-Title`, rate limit, токен отзывается вместе с клиентом.
 
+### 3.7 Публикация портов через Cloudflare
+`PUT /api/v1/cloudflare-tunnels/settings` (токен проверяется через Cloudflare API и шифруется
+Fernet) → `POST /api/v1/cloudflare-tunnels` создаёт запись `creating` и задачу `tunnel_create`.
+Туннели **remotely-managed** (`config_src=cloudflare`): ingress живёт в Cloudflare
+(`PUT /accounts/{id}/cfd_tunnel/{tunnel_id}/configurations`), а коннектор запускается по токену
+(`GET /accounts/{id}/cfd_tunnel/{tunnel_id}/token`) где угодно.
+
+- **Server-туннель** (`server_id` задан): на сервере **один** Cloudflare-туннель, CNAME
+  `<slug>.<зона>` → `<tunnel-id>.cfargotunnel.com` (proxied), ingress-строки `hostname → origin`
+  (по умолчанию `http://127.0.0.1:<port>`) и юнит `cloudflared.service` с
+  `EnvironmentFile=/etc/cloudflared/token.env` (0600) — без `config.yml` и `credentials.json`.
+- **External-туннель** (`server_id: null`): CF-туннель `panel-ext-<slug>`, DNS и ingress
+  создаются без SSH; статус `awaiting_connector`, пока в Cloudflare нет соединений. Коннектор
+  оператор запускает командой из `POST /{id}/connector-command` (docker, compose, linux, windows,
+  macos) — токен возвращается только там, в БД шифруется Fernet.
+- **Дополнительные коннекторы** (`cloudflare_connectors`, задачи `tunnel_connector_add` /
+  `tunnel_connector_remove`) ставят тот же CF-туннель на другие серверы панели. Cloudflare
+  балансирует трафик между коннекторами, поэтому origin должен отвечать на каждом из них.
+- **Legacy** `config_src=local`: строки первой версии остаются с `config.yml` и
+  `credentials.json` на узле и живут по прежней ветке (управление, удаление), но команда
+  коннектора для них — 409 `connector_not_supported`.
+
+`pause/resume/stop` синхронны: для remotely-managed туннеля меняется ingress в Cloudflare
+(`pause`/`stop` убирают маршрут, DNS сохраняется; `resume` возвращает его и пересчитывает статус;
+`stop` server-туннеля дополнительно гасит сервис — все опубликованные туннели сервера переходят в
+`stopped`). `DELETE` и `POST .../cleanup` — задачи `tunnel_delete`/`tunnel_cleanup`: DNS →
+ingress (последний туннель сервиса снимает юнит и `token.env`) → юниты и записи дополнительных
+коннекторов → `DELETE /cfd_tunnel/{id}/connections` → CF-туннель → запись в панели; частичный сбой
+помечает туннель `cleanup_required`, повтор идемпотентен. Ошибка на шаге создания откатывает
+созданные ресурсы. Post-flight (`verify`): до 20 с ожидания коннектора и до трёх HTTP-запросов
+`https://<hostname>/`; нет коннектора у external — `awaiting_connector` (не ошибка), 5xx —
+`degraded` с причиной в `error`. Планировщик `cloudflare_tunnel_health` раз в 5 минут
+перепроверяет `active`/`degraded`/`awaiting_connector` и сам переводит туннель в `active`, когда
+коннектор подключился. Шаги и длительность — `jobs`/`job_events` (`tunnel_*`), журнал —
+`GET /api/v1/cloudflare-tunnels/{id}/operations`.
+
 ## 4. Маршрутизация и компилятор Xray
 
 Компилятор (`backend/app/compiler`, контракт — INTERFACES §3) — чистые функции без БД:
@@ -268,9 +306,13 @@ PostgreSQL через `DATABASE_URL=postgresql+asyncpg://...`. Время — UT
 | `jobs`, `job_events` | фоновые операции (провижининг, apply, uninstall, diagnose), прогресс/логи/SSE |
 | `metrics_buckets` | трафик/соединения/ошибки по узлам и клиентам с разрешениями 15s/1m/5m/1h |
 | `incidents`, `events` | инциденты (offline/exit down/apply failed) и аудит действий без секретов |
+| `cloudflare_settings` | singleton id=1: API-токен Cloudflare (шифр + last4), zone/account, token_valid, last_checked/error |
+| `cloudflare_servers` | один Cloudflare-туннель и сервис `cloudflared` на сервер: cf_tunnel_id, tunnel_name, account_id, token_enc |
+| `cloudflare_tunnels` | опубликованный маршрут: name, slug, hostname (уникален), port, status, zone_id, DNS-record id, error |
 
 Секреты в БД — только Fernet-шифротекст (`secret_enc`, `reality_private_key_enc`,
-`interconnect_uuid_enc`); в API/логи не попадают.
+`interconnect_uuid_enc`, `cloudflare_settings.api_token_enc`, `cloudflare_servers.token_enc`);
+в API/логи не попадают.
 
 ## 6. Безопасность
 
@@ -295,6 +337,16 @@ CSP/security-заголовки ставит middleware FastAPI.
 (`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome=no` + `ReadWritePaths=<base>`,
 `PrivateTmp`, `UMask=0077`); секреты `0600`; firewall: 22 — по политике, 443 — только entry,
 18443 — только IP entry-узлов; host-key pinning в SSH; uninstall-guard по realpath.
+
+**Публикация портов.** API-токен Cloudflare хранится в `cloudflare_settings` (Fernet, в API
+только `****abcd`), SSH-креды и токены туннелей — тоже шифротекст. Cloudflare-туннели публикуют
+локальный сервис на `127.0.0.1:<port>` **без собственной аутентификации**: адрес
+`<slug>.<зона>` постоянен и предсказуем, поэтому публикуются только нужные порты, а
+аутентификация — в самом сервисе (секрет вебхука, токен, Cloudflare Access). API отклоняет
+порты <1024, список портов фильтрует `sshd`, `systemd*`, `xray`, `vpn-agent`, `cloudflared`,
+`dockerd`/`containerd`; туннели строятся по SSH только с root/`sudo -n`, с сервера нужен
+исходящий HTTPS на GitHub (бинарник) и Cloudflare. Действия `cloudflare_tunnel_*` и сохранение
+токена фиксируются в `events`.
 
 **Цепочка поставки.** Версии запинены (Xray 26.11.9, Python/npm/go lock-файлы); артефакты
 узлов раздаются с SHA-256; CI выполняет secret-scan; `.env` в `.gitignore`, в

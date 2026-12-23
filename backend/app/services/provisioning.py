@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import base64
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +73,333 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target
 """
+
+CLOUDFLARED_BIN = "/usr/local/bin/cloudflared"
+CLOUDFLARED_DIR = "/etc/cloudflared"
+CLOUDFLARED_CONFIG = f"{CLOUDFLARED_DIR}/config.yml"
+CLOUDFLARED_CREDENTIALS = f"{CLOUDFLARED_DIR}/credentials.json"
+CLOUDFLARED_TOKEN_ENV = f"{CLOUDFLARED_DIR}/token.env"
+CLOUDFLARED_UNIT_PATH = "/etc/systemd/system/cloudflared.service"
+CLOUDFLARED_RELEASE = (
+    "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}"
+)
+
+CLOUDFLARED_UNIT = """[Unit]
+Description=Cloudflare Tunnel (managed by entry-control-vpn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart={binary} --no-autoupdate --config {config} tunnel run
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+# Remotely-managed tunnel (``config_src=cloudflare``): ingress lives in
+# Cloudflare, so the node only needs the connector token — no config.yml and no
+# credentials.json. The same unit runs on the panel server and on any machine
+# that joins the tunnel with the token.
+CLOUDFLARED_REMOTE_UNIT = """[Unit]
+Description=Cloudflare Tunnel (managed by entry-control-vpn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile={token_env}
+ExecStart={binary} tunnel --no-autoupdate run
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+# Ports and daemons that must not be published by a tunnel: they belong to the
+# node itself (SSH, DNS, container runtime) or to the panel-managed node stack.
+SYSTEM_PROCESSES = frozenset(
+    {
+        "sshd",
+        "systemd",
+        "systemd-resolve",
+        "systemd-resolved",
+        "systemd-network",
+        "chronyd",
+        "ntpd",
+        "dockerd",
+        "containerd",
+        "rpcbind",
+        "cupsd",
+        "xray",
+        "vpn-agent",
+        "cloudflared",
+    }
+)
+
+
+def cloudflared_credentials(token: str) -> dict[str, str]:
+    """Convert the API tunnel token into a cloudflared credentials file."""
+    padded = token + "=" * (-len(token) % 4)
+    try:
+        data = json.loads(base64.b64decode(padded, altchars=b"-_"))
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ProvisionError("некорректный токен туннеля Cloudflare") from exc
+    mapping = {"a": "AccountTag", "t": "TunnelID", "s": "TunnelSecret"}
+    credentials = {out: str(data[key]) for key, out in mapping.items() if data.get(key)}
+    if len(credentials) != len(mapping):
+        raise ProvisionError("токен туннеля Cloudflare не содержит нужных полей")
+    return credentials
+
+
+def render_cloudflared_config(tunnel_id: str, routes: list[tuple[str, int]]) -> str:
+    """Local ingress config shared by every route of one server tunnel."""
+    lines = [
+        f"tunnel: {tunnel_id}",
+        f"credentials-file: {CLOUDFLARED_CREDENTIALS}",
+        "no-autoupdate: true",
+        "ingress:",
+    ]
+    for hostname, port in routes:
+        lines.append(f"  - hostname: {hostname}")
+        lines.append(f"    service: http://127.0.0.1:{port}")
+    lines.append("  - service: http_status:404")
+    return "\n".join(lines) + "\n"
+
+
+def render_cloudflared_token_env(token: str) -> str:
+    """systemd ``EnvironmentFile`` with the connector token."""
+    return f"TUNNEL_TOKEN={token}\n"
+
+
+async def _remote_text(conn: Any, path: str, *, sudo: bool = True) -> str:
+    result = await ssh.run(conn, f"cat {path} 2>/dev/null || true", sudo=sudo, timeout=30)
+    return result.stdout
+
+
+async def _put_if_changed(
+    conn: Any,
+    path: str,
+    content: str,
+    *,
+    mode: int,
+    sudo: bool = True,
+) -> bool:
+    current = await _remote_text(conn, path, sudo=sudo)
+    if current == content:
+        return False
+    await ssh.put_text(conn, path, content, mode=mode, sudo=sudo)
+    return True
+
+
+async def ensure_cloudflared(conn: Any) -> str:
+    """Install the official cloudflared binary if it is missing; return its path."""
+    found = await ssh.run(conn, "command -v cloudflared 2>/dev/null || true", timeout=30)
+    binary = found.stdout.strip().splitlines()[0] if found.stdout.strip() else ""
+    if binary:
+        return binary
+
+    uname = await ssh.run(conn, "uname -m", timeout=30)
+    machine = uname.stdout.strip().lower()
+    arch = "amd64" if machine in {"x86_64", "amd64"} else "arm64" if machine in {"aarch64", "arm64"} else ""
+    if not arch:
+        raise ProvisionError(f"неподдерживаемая архитектура сервера для cloudflared: {machine or 'unknown'}")
+
+    url = CLOUDFLARED_RELEASE.format(arch=arch)
+    download = await ssh.run(
+        conn, f"curl -fsSL {url} -o /tmp/cloudflared-panel", timeout=300
+    )
+    if not download.ok:
+        download = await ssh.run(
+            conn, f"wget -qO /tmp/cloudflared-panel {url}", timeout=300
+        )
+    if not download.ok:
+        raise ProvisionError(
+            "не удалось скачать cloudflared: " + (download.stderr or download.stdout)[:400]
+        )
+    install = await ssh.run(
+        conn,
+        f"install -m 0755 /tmp/cloudflared-panel {CLOUDFLARED_BIN} && rm -f /tmp/cloudflared-panel",
+        sudo=True,
+        timeout=60,
+    )
+    if not install.ok:
+        raise ProvisionError("не удалось установить cloudflared: " + install.stderr[:400])
+    version = await ssh.run(conn, f"{CLOUDFLARED_BIN} --version", timeout=30)
+    if not version.ok:
+        raise ProvisionError("cloudflared не запускается: " + version.stderr[:400])
+    return CLOUDFLARED_BIN
+
+
+async def configure_cloudflared(
+    conn: Any,
+    *,
+    tunnel_id: str,
+    token: str,
+    routes: list[tuple[str, int]],
+    start: bool = True,
+) -> bool:
+    """Write the tunnel config/unit and restart the service only when it changed."""
+    binary = await ensure_cloudflared(conn)
+    mkdir = await ssh.run(conn, f"mkdir -p {CLOUDFLARED_DIR} && chmod 700 {CLOUDFLARED_DIR}", sudo=True)
+    if not mkdir.ok:
+        raise ProvisionError("не удалось создать /etc/cloudflared: " + mkdir.stderr[:400])
+
+    config_changed = await _put_if_changed(
+        conn, CLOUDFLARED_CONFIG, render_cloudflared_config(tunnel_id, routes), mode=0o600
+    )
+    credentials = json.dumps(cloudflared_credentials(token), indent=2) + "\n"
+    credentials_changed = await _put_if_changed(
+        conn, CLOUDFLARED_CREDENTIALS, credentials, mode=0o600
+    )
+    unit = CLOUDFLARED_UNIT.format(binary=binary, config=CLOUDFLARED_CONFIG)
+    unit_changed = await _put_if_changed(conn, CLOUDFLARED_UNIT_PATH, unit, mode=0o644)
+    changed = config_changed or credentials_changed or unit_changed
+
+    await _ensure_service_running(conn, changed=changed, start=start)
+    return changed
+
+
+async def configure_cloudflared_remote(conn: Any, *, token: str) -> bool:
+    """Run ``cloudflared`` by connector token; ingress is pushed to Cloudflare.
+
+    Only the binary, ``/etc/cloudflared/token.env`` (0600, ``TUNNEL_TOKEN``) and
+    the systemd unit are written: a remotely-managed tunnel has no
+    ``config.yml`` and no ``credentials.json``.
+    """
+    binary = await ensure_cloudflared(conn)
+    mkdir = await ssh.run(
+        conn, f"mkdir -p {CLOUDFLARED_DIR} && chmod 700 {CLOUDFLARED_DIR}", sudo=True
+    )
+    if not mkdir.ok:
+        raise ProvisionError("не удалось создать /etc/cloudflared: " + mkdir.stderr[:400])
+
+    token_changed = await _put_if_changed(
+        conn, CLOUDFLARED_TOKEN_ENV, render_cloudflared_token_env(token), mode=0o600
+    )
+    unit = CLOUDFLARED_REMOTE_UNIT.format(binary=binary, token_env=CLOUDFLARED_TOKEN_ENV)
+    unit_changed = await _put_if_changed(conn, CLOUDFLARED_UNIT_PATH, unit, mode=0o644)
+    await _ensure_service_running(conn, changed=token_changed or unit_changed, start=True)
+    return token_changed or unit_changed
+
+
+async def _ensure_service_running(conn: Any, *, changed: bool, start: bool) -> None:
+    if changed:
+        result = await ssh.run(
+            conn,
+            "systemctl daemon-reload && systemctl enable cloudflared.service >/dev/null 2>&1 && "
+            "systemctl restart cloudflared.service",
+            sudo=True,
+            timeout=120,
+        )
+        if not result.ok:
+            raise ProvisionError("не удалось перезапустить cloudflared: " + result.stderr[:400])
+    elif start:
+        active = await ssh.run(conn, "systemctl is-active cloudflared.service 2>/dev/null || true")
+        if active.stdout.strip() != "active":
+            result = await ssh.run(
+                conn, "systemctl enable --now cloudflared.service", sudo=True, timeout=120
+            )
+            if not result.ok:
+                raise ProvisionError("не удалось запустить cloudflared: " + result.stderr[:400])
+
+
+async def stop_cloudflared(conn: Any) -> None:
+    await ssh.run(conn, "systemctl stop cloudflared.service 2>/dev/null || true", sudo=True, timeout=120)
+    active = await ssh.run(conn, "systemctl is-active cloudflared.service 2>/dev/null || true")
+    if active.stdout.strip() == "active":
+        raise ProvisionError("cloudflared не остановился")
+
+
+async def remove_cloudflared(conn: Any) -> None:
+    """Stop and remove the service, config and credentials left by the panel."""
+    await ssh.run(
+        conn,
+        "systemctl disable --now cloudflared.service 2>/dev/null || true; "
+        f"rm -f {CLOUDFLARED_UNIT_PATH} {CLOUDFLARED_CONFIG} {CLOUDFLARED_CREDENTIALS} "
+        f"{CLOUDFLARED_TOKEN_ENV}; "
+        f"rmdir --ignore-fail-on-non-empty {CLOUDFLARED_DIR} 2>/dev/null || true; "
+        "systemctl daemon-reload",
+        sudo=True,
+        timeout=120,
+    )
+    check = await ssh.run(conn, f"test -f {CLOUDFLARED_UNIT_PATH} && echo present || echo absent")
+    if "present" in check.stdout:
+        raise ProvisionError("юнит cloudflared.service не удалён")
+
+
+async def probe_local_http(conn: Any, port: int) -> tuple[int, str]:
+    """Check that a service answers HTTP on ``127.0.0.1:<port>`` on the node.
+
+    Returns ``(http_code, curl_error)``; ``0`` means "no HTTP answer" (curl
+    missing, connection refused, timeout).
+    """
+    result = await ssh.run(
+        conn,
+        f"curl -sS -o /dev/null -m 5 -w '%{{http_code}}' http://127.0.0.1:{port}/",
+        timeout=30,
+    )
+    code_text = (result.stdout or "").strip()
+    code = int(code_text) if code_text.isdigit() else 0
+    return code, (result.stderr or "").strip()[:300]
+
+
+async def list_listening_ports(conn: Any) -> tuple[list[dict[str, Any]], int]:
+    """Return published-able listening ports and the number of filtered system ones."""
+    result = await ssh.run(conn, "ss -lntp 2>/dev/null || netstat -lntp 2>/dev/null || true")
+    if not result.stdout.strip():
+        raise ProvisionError("не удалось получить список слушающих портов (нет ss/netstat)")
+
+    ports: dict[int, dict[str, Any]] = {}
+    filtered = 0
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("State", "Active", "Proto")):
+            continue
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        local = fields[3]
+        if ":" not in local:
+            continue
+        address, _, port_text = local.rpartition(":")
+        if not port_text.isdigit():
+            continue
+        port = int(port_text)
+        if not 0 < port < 65536:
+            continue
+        process = ""
+        match = re.search(r'users:\(\("([^"]+)"', line)
+        if match:
+            process = match.group(1)
+        elif fields[0].startswith("tcp") and len(fields) >= 7:
+            process = fields[6].split("/")[-1]
+        if port < 1024 or process in SYSTEM_PROCESSES:
+            filtered += 1
+            continue
+        ports.setdefault(
+            port,
+            {
+                "port": port,
+                "address": address.strip("[]") or "0.0.0.0",
+                "process": process,
+                "system": False,
+            },
+        )
+    return sorted(ports.values(), key=lambda item: item["port"]), filtered
 
 
 def bootstrap_xray_config(secret: ServerSecret, base_dir: str) -> dict[str, Any]:
@@ -489,6 +818,17 @@ async def execute_job(
                     message="Конфигурация сохранена; агенты применят её при следующем опросе",
                 )
             await db.commit()
+        return
+    if job_type in {
+        "tunnel_create",
+        "tunnel_delete",
+        "tunnel_cleanup",
+        "tunnel_connector_add",
+        "tunnel_connector_remove",
+    }:
+        from app.services.cloudflare_tunnels import run_tunnel_job
+
+        await run_tunnel_job(job_id, secret_box, session_factory)
         return
     async with session_factory() as db:
         job = await db.get(Job, job_id)

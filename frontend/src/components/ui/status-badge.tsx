@@ -1,5 +1,7 @@
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import {
+  cloudflareConnectorStatusLabel,
+  cloudflareTunnelStatusLabel,
   exitHealthLabel,
   jobStatusLabel,
   revisionStatusLabel,
@@ -44,6 +46,25 @@ const SEVERITY_VARIANTS: Record<string, BadgeVariant> = {
   critical: "destructive",
 };
 
+const TUNNEL_VARIANTS: Record<string, BadgeVariant> = {
+  creating: "default",
+  active: "success",
+  degraded: "warning",
+  // Коннектор ещё не запущен оператором — это не ошибка, а ожидание.
+  awaiting_connector: "default",
+  paused: "warning",
+  stopped: "muted",
+  deleting: "warning",
+  cleanup_required: "destructive",
+};
+
+const CONNECTOR_VARIANTS: Record<string, BadgeVariant> = {
+  installing: "default",
+  active: "success",
+  failed: "destructive",
+  removing: "warning",
+};
+
 const SEVERITY_LABELS: Record<string, string> = {
   info: "Инфо",
   warning: "Внимание",
@@ -70,6 +91,20 @@ export function IncidentSeverityBadge({ severity }: { severity: string }) {
   return (
     <Badge variant={SEVERITY_VARIANTS[severity] ?? "muted"}>
       {SEVERITY_LABELS[severity] ?? severity}
+    </Badge>
+  );
+}
+
+export function CloudflareTunnelStatusBadge({ status }: { status: string }) {
+  return (
+    <Badge variant={TUNNEL_VARIANTS[status] ?? "muted"}>{cloudflareTunnelStatusLabel(status)}</Badge>
+  );
+}
+
+export function CloudflareConnectorStatusBadge({ status }: { status: string }) {
+  return (
+    <Badge variant={CONNECTOR_VARIANTS[status] ?? "muted"}>
+      {cloudflareConnectorStatusLabel(status)}
     </Badge>
   );
 }

@@ -17,6 +17,7 @@ from app.api import agent as agent_api
 from app.api import auth as auth_api
 from app.api import backup as backup_api
 from app.api import clients as clients_api
+from app.api import cloudflare_tunnels as cloudflare_tunnels_api
 from app.api import events as events_api
 from app.api import exits as exits_api
 from app.api import groups as groups_api
@@ -189,6 +190,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(clients_api.router)
     app.include_router(backup_api.router)
     app.include_router(tunnels_api.router)
+    app.include_router(cloudflare_tunnels_api.router)
     app.include_router(events_api.router)
     app.include_router(incidents_api.router)
     app.include_router(metrics_api.router)

@@ -25,3 +25,5 @@ artifacts/
 *.db.bak-*
 backend/demo.db*
 .idea/
+deploy/doc_*.env
+vpn-panel-backup-*.json

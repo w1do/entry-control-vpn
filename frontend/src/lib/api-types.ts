@@ -611,3 +611,175 @@ export interface BackupSummary {
   routing_applied: boolean;
   relogin_required: boolean;
 }
+
+// Cloudflare-туннели (docs/INTERFACES.md §2.3.1).
+
+export type CloudflareTunnelStatus =
+  | "creating"
+  | "active"
+  | "degraded"
+  | "awaiting_connector"
+  | "paused"
+  | "stopped"
+  | "deleting"
+  | "cleanup_required";
+
+/** `server` — приложение на узле панели, `external` — на компьютере или чужой машине. */
+export type CloudflareTunnelKind = "server" | "external";
+
+/** `local` — туннель первой версии раздела (`config.yml` на узле), `cloudflare` — remotely-managed. */
+export type CloudflareTunnelConfigSource = "local" | "cloudflare";
+
+export type CloudflareConnectorStatus = "installing" | "active" | "failed" | "removing";
+
+export interface CloudflareTunnelConnector {
+  server_id: number;
+  server_name: string | null;
+  status: CloudflareConnectorStatus;
+  last_error: string | null;
+}
+
+export interface CloudflareTunnel {
+  id: number;
+  name: string;
+  slug: string;
+  kind: CloudflareTunnelKind;
+  config_src: CloudflareTunnelConfigSource;
+  hostname: string | null;
+  /** `https://<hostname>`; null, пока туннель не опубликован. */
+  url: string | null;
+  server_id: number | null;
+  server_name: string | null;
+  port: number;
+  /** Куда `cloudflared` отправляет запрос: явный origin или `http://127.0.0.1:<port>`. */
+  origin_url: string;
+  status: CloudflareTunnelStatus;
+  error: string | null;
+  /** Живых соединений коннекторов из последней проверки; null — проверки ещё не было. */
+  connections: number | null;
+  connectors: CloudflareTunnelConnector[];
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface CloudflareSettings {
+  configured: boolean;
+  /** Только маска `****abcd` — открытый токен backend не возвращает. */
+  api_token_masked: string | null;
+  token_valid: boolean | null;
+  zone_id: string | null;
+  zone_name: string | null;
+  account_id: string | null;
+  last_checked_at: string | null;
+  last_error: string | null;
+}
+
+export interface CloudflareSettingsUpdate {
+  api_token?: string;
+  zone_id?: string;
+}
+
+export interface CloudflarePort {
+  port: number;
+  address: string;
+  process: string;
+  system: boolean;
+}
+
+export interface CloudflarePortsResponse {
+  server_id: number;
+  ports: CloudflarePort[];
+  /** Сколько системных портов/демонов отфильтровано. */
+  filtered: number;
+  warnings: string[];
+}
+
+export interface CloudflarePortProbeRequest {
+  server_id: number;
+  port: number;
+}
+
+export interface CloudflarePortProbeResponse {
+  server_id: number;
+  port: number;
+  /** HTTP-код от `http://127.0.0.1:<port>/`; 0 — приложение не ответило. */
+  http_code: number;
+  reachable: boolean;
+  /** Текст ошибки curl на узле, если ответа нет. */
+  detail: string;
+  warnings: string[];
+}
+
+export interface CloudflareTunnelCreateRequest {
+  name: string;
+  port: number;
+  /** null/отсутствует — external-туннель без сервера панели. */
+  server_id?: number | null;
+  /** Заменяет `http://127.0.0.1:<port>` в ingress. */
+  origin_url?: string;
+}
+
+export interface CloudflareTunnelCreateResponse {
+  tunnel: CloudflareTunnel;
+  job_id: number;
+  status: JobStatus;
+}
+
+export type CloudflareTunnelAction = "pause" | "resume" | "stop";
+
+export interface CloudflareTunnelActionResponse {
+  tunnel: CloudflareTunnel;
+}
+
+export interface CloudflareTunnelJobResponse {
+  tunnel_id: number;
+  job_id: number;
+  status: CloudflareTunnelStatus;
+}
+
+export type CloudflareConnectorCommandKind =
+  | "docker"
+  | "docker_compose"
+  | "linux_systemd"
+  | "windows"
+  | "macos";
+
+/** Ответ `POST /{id}/connector-command` — единственное место, где API отдаёт токен коннектора. */
+export interface CloudflareConnectorCommand {
+  tunnel_id: number;
+  hostname: string | null;
+  origin_url: string;
+  token: string;
+  commands: Record<CloudflareConnectorCommandKind, string>;
+  notes: string[];
+}
+
+export interface CloudflareConnectorJobResponse {
+  tunnel_id: number;
+  server_id: number;
+  job_id: number;
+  status: JobStatus;
+}
+
+export interface CloudflareOperationStep {
+  seq: number;
+  ts: string | null;
+  level: JobEventLevel;
+  step: string | null;
+  message: string;
+  data?: unknown;
+}
+
+export interface CloudflareOperation {
+  id: number;
+  type: string;
+  status: JobStatus;
+  progress: number;
+  error: string | null;
+  action: string | null;
+  duration_ms: number | null;
+  created_at: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  steps: CloudflareOperationStep[];
+}
