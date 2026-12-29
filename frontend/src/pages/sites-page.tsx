@@ -1,18 +1,24 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearch } from "@tanstack/react-router";
+import { Link, useSearch } from "@tanstack/react-router";
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
+  Check,
   ChevronRight,
   CircleAlert,
+  Clock,
   Cog,
+  Ellipsis,
   Globe2,
   Loader2,
   Lock,
   Plus,
+  PowerOff,
+  RefreshCw,
   Search,
-  ShieldCheck,
+  Server,
+  ShieldAlert,
   Trash2,
   TriangleAlert,
   X,
@@ -20,6 +26,11 @@ import {
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { JobDialog } from "@/components/common/job-dialog";
 import { QueryState } from "@/components/common/query-state";
+import { EmptyState } from "@/components/domain/empty-state";
+import { ListPage } from "@/components/domain/list-page";
+import { PageHeader } from "@/components/domain/page-header";
+import { ReminderCard, type ReminderItem, type ReminderTone } from "@/components/domain/reminder-card";
+import { StatusBadge, type StatusTone } from "@/components/domain/status-badge";
 import { AllowlistPicker } from "@/components/sites/allowlist-picker";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -33,10 +44,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { EmptyState } from "@/components/ui/empty-state";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { PageHeader } from "@/components/ui/page-header";
 import {
   Select,
   SelectContent,
@@ -45,14 +61,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
@@ -66,20 +74,28 @@ import {
   queryKeys,
   routingProfileQuery,
   routingRevisionsQuery,
+  serversQuery,
   sitesQuery,
 } from "@/lib/queries";
 import { useToast } from "@/lib/toast";
-import { cn, matchTypeLabel, regionLabel } from "@/lib/utils";
+import { cn, formatDateTime, matchTypeLabel, regionLabel } from "@/lib/utils";
 
-const ROUTE_KIND_LABELS: Record<string, { label: string; variant: "success" | "default" | "warning" | "destructive" | "muted" }> = {
-  ru_direct: { label: "RU → direct", variant: "success" },
-  site_rule: { label: "Правило сайта", variant: "default" },
-  group: { label: "Группа клиента", variant: "default" },
-  default: { label: "Выход по умолчанию", variant: "warning" },
-  block: { label: "Блокировка", variant: "destructive" },
+const ROUTE_KIND_LABELS: Record<string, { label: string; tone: StatusTone }> = {
+  ru_direct: { label: "RU → direct", tone: "success" },
+  site_rule: { label: "Правило сайта", tone: "primary" },
+  group: { label: "Группа клиента", tone: "primary" },
+  default: { label: "Выход по умолчанию", tone: "warning" },
+  block: { label: "Блокировка", tone: "destructive" },
 };
 
-/* ---------- Диалог добавления сайта ---------- */
+type RuleFilter = "all" | "enabled" | "disabled" | "issues";
+
+const RULE_FILTER_LABELS: Record<RuleFilter, string> = {
+  all: "Все правила",
+  enabled: "Включённые",
+  disabled: "Выключенные",
+  issues: "Без доступных выходов",
+};
 
 interface AddSiteDialogProps {
   open: boolean;
@@ -196,35 +212,45 @@ function AddSiteDialog({ open, onOpenChange, presets, exits, onSaved }: AddSiteD
         </DialogHeader>
 
         {!mode ? (
-          <div className="space-y-3">
-            <div className="grid gap-2 sm:grid-cols-2">
-              {presets.map((preset) => (
-                <button
-                  key={preset.key}
-                  type="button"
-                  onClick={() => pickPreset(preset)}
-                  className="flex items-center justify-between gap-3 rounded-lg border p-3 text-left transition-colors hover:border-primary/60 hover:bg-accent"
-                >
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium">{preset.label ?? preset.name ?? preset.key}</p>
-                    <p className="truncate text-xs text-muted-foreground">
-                      {presetDomains(preset).slice(0, 3).join(", ")}
-                      {presetDomains(preset).length > 3 ? ` и ещё ${presetDomains(preset).length - 3}` : ""}
-                    </p>
-                  </div>
-                  <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
-                </button>
-              ))}
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {presets.map((preset) => {
+                const domains = presetDomains(preset);
+                return (
+                  <button
+                    key={preset.key}
+                    type="button"
+                    onClick={() => pickPreset(preset)}
+                    className="flex items-center justify-between gap-3 rounded-card border border-border bg-card-alt p-4 text-left transition-colors hover:border-primary/60 hover:bg-accent"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-sm font-semibold text-foreground">
+                        {preset.label ?? preset.name ?? preset.key}
+                      </p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {preset.description ?? domains.slice(0, 3).join(", ")}
+                      </p>
+                      {preset.description && domains.length > 0 ? (
+                        <p className="truncate text-xs text-muted-foreground">
+                          {domains.slice(0, 3).join(", ")}
+                          {domains.length > 3 ? ` и ещё ${domains.length - 3}` : ""}
+                        </p>
+                      ) : null}
+                    </div>
+                    <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  </button>
+                );
+              })}
               <button
                 type="button"
                 onClick={pickCustom}
-                className="flex items-center justify-between gap-3 rounded-lg border border-dashed p-3 text-left transition-colors hover:border-primary/60 hover:bg-accent"
+                className="flex items-center justify-between gap-3 rounded-card border border-dashed border-border bg-card-alt p-4 text-left transition-colors hover:border-primary/60 hover:bg-accent"
               >
-                <div>
-                  <p className="text-sm font-medium">Свои домены</p>
+                <div className="min-w-0 space-y-1">
+                  <p className="text-sm font-semibold text-foreground">Свои домены</p>
                   <p className="text-xs text-muted-foreground">domain / wildcard / regexp / geosite</p>
                 </div>
-                <Plus className="size-4 shrink-0 text-muted-foreground" />
+                <Plus className="size-4 shrink-0 text-muted-foreground" aria-hidden />
               </button>
             </div>
             <div className="flex justify-end">
@@ -298,8 +324,6 @@ function AddSiteDialog({ open, onOpenChange, presets, exits, onSaved }: AddSiteD
   );
 }
 
-/* ---------- Диалог allowlist правила ---------- */
-
 interface AllowlistDialogProps {
   rule: SiteRule | null;
   onOpenChange: (open: boolean) => void;
@@ -337,7 +361,7 @@ function AllowlistDialog({ rule, onOpenChange, exits, onSaved }: AllowlistDialog
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Cog className="size-5 text-muted-foreground" />
+            <Cog className="size-5 text-muted-foreground" aria-hidden />
             Разрешённые выходы: {rule?.name}
           </DialogTitle>
           <DialogDescription>
@@ -376,7 +400,145 @@ function AllowlistDialog({ rule, onOpenChange, exits, onSaved }: AllowlistDialog
   );
 }
 
-/* ---------- Проверка маршрута ---------- */
+interface RuleRowProps {
+  rule: SiteRule;
+  exitLabels: string[];
+  hasHealthy: boolean;
+  appliedInfo: { label: string; tone: StatusTone };
+  onToggle: (enabled: boolean) => void;
+  onOpenAllowlist: () => void;
+  onDelete: () => void;
+}
+
+function RuleRow({
+  rule,
+  exitLabels,
+  hasHealthy,
+  appliedInfo,
+  onToggle,
+  onOpenAllowlist,
+  onDelete,
+}: RuleRowProps) {
+  const AppliedIcon =
+    appliedInfo.tone === "success"
+      ? Check
+      : appliedInfo.tone === "warning"
+        ? Clock
+        : appliedInfo.tone === "destructive"
+          ? CircleAlert
+          : PowerOff;
+  const HealthIcon = !rule.enabled ? PowerOff : hasHealthy ? Check : CircleAlert;
+  const healthLabel = !rule.enabled
+    ? "Выключено"
+    : hasHealthy
+      ? "Выходы доступны"
+      : "Блокирует трафик";
+  const healthTone: StatusTone = !rule.enabled
+    ? "muted"
+    : hasHealthy
+      ? "success"
+      : "destructive";
+
+  return (
+    <div className="row-motion grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-3.5 gap-y-3.5 rounded-card border border-border bg-card-alt/60 p-4 transition-colors hover:border-primary/25 hover:bg-card-alt sm:gap-x-4 sm:p-5 xl:flex xl:items-center xl:gap-x-5 xl:gap-y-0">
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-[14px] border border-border bg-card text-muted-foreground">
+        <Globe2 className="size-5" aria-hidden />
+      </span>
+      <div className="min-w-0 xl:flex-1">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
+          <h3 className="min-w-0 break-words text-[15px] font-semibold leading-snug text-foreground">
+            {rule.name}
+          </h3>
+          <Badge variant={rule.group_name ? "secondary" : "outline"} className="shrink-0">
+            {rule.group_name ? `Группа: ${rule.group_name}` : "Глобально"}
+          </Badge>
+        </div>
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <span className="text-[13px] leading-snug text-muted-foreground">
+            {matchTypeLabel(rule.match_type)}
+            {rule.preset_key ? ` · пресет ${rule.preset_key}` : ""}
+          </span>
+          {rule.values.length === 0 ? (
+            <span className="text-[13px] leading-snug text-muted-foreground">
+              домены не заданы
+            </span>
+          ) : (
+            rule.values.map((value) => (
+              <span
+                key={value}
+                className="inline-flex max-w-full items-center break-all rounded-full border border-border bg-card px-2 py-0.5 font-mono text-[12.5px] leading-tight text-foreground sm:px-2.5 sm:py-1"
+              >
+                {value}
+              </span>
+            ))
+          )}
+        </div>
+      </div>
+      <div className="col-span-2 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2.5 border-t border-border/60 pt-3.5 xl:contents">
+        <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-1.5 text-[13.5px] font-medium leading-snug text-foreground xl:w-[8.5rem] xl:shrink-0">
+          {exitLabels.length === 0 ? (
+            <>
+              <CircleAlert className="size-4 shrink-0 text-destructive" aria-hidden />
+              <span className="text-destructive">Нет выходов</span>
+            </>
+          ) : (
+            <>
+              <ArrowRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              <span className="min-w-0 break-words">{exitLabels.join(", ")}</span>
+              <span
+                className={cn(
+                  "size-2 shrink-0 rounded-full",
+                  hasHealthy ? "bg-success" : "bg-destructive",
+                )}
+                aria-hidden
+              />
+            </>
+          )}
+        </div>
+        <div className="col-span-2 row-start-2 flex flex-wrap items-center gap-2 xl:shrink-0 xl:flex-col xl:items-end xl:gap-1.5">
+          <StatusBadge tone={appliedInfo.tone} dot={false}>
+            <AppliedIcon aria-hidden />
+            {appliedInfo.label}
+          </StatusBadge>
+          <StatusBadge tone={healthTone} dot={false}>
+            <HealthIcon aria-hidden />
+            {healthLabel}
+          </StatusBadge>
+        </div>
+        <div className="col-start-2 row-start-1 flex shrink-0 items-center justify-self-end gap-2.5 xl:ml-0">
+          <Switch
+            checked={rule.enabled}
+            onCheckedChange={onToggle}
+            aria-label={`Включить правило ${rule.name}`}
+          />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-9"
+                aria-label={`Действия для правила ${rule.name}`}
+              >
+                <Ellipsis className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onClick={onOpenAllowlist}>
+                <Cog className="size-4" />
+                Разрешённые выходы
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem destructive onClick={onDelete}>
+                <Trash2 className="size-4" />
+                Удалить правило
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+    </div>
+  );
+}
 
 function RouteCheckCard() {
   const [domain, setDomain] = useState("");
@@ -390,22 +552,22 @@ function RouteCheckCard() {
     onError: () => setResult(null),
   });
 
-  const info = result ? ROUTE_KIND_LABELS[result.kind] ?? { label: result.kind, variant: "muted" as const } : null;
+  const info = result ? ROUTE_KIND_LABELS[result.kind] ?? { label: result.kind, tone: "muted" as const } : null;
 
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2">
-          <Search className="size-4 text-muted-foreground" />
+          <Search className="size-5 text-muted-foreground" aria-hidden />
           Проверить маршрут
         </CardTitle>
         <CardDescription>
           Показывает, куда уйдёт запрос для домена до применения: правило, выход или block.
         </CardDescription>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="space-y-4">
         <form
-          className="flex flex-col gap-2 sm:flex-row"
+          className="flex flex-col gap-3 sm:flex-row"
           onSubmit={(event) => {
             event.preventDefault();
             if (domain.trim()) check.mutate(domain.trim());
@@ -446,9 +608,9 @@ function RouteCheckCard() {
         ) : null}
 
         {result && info ? (
-          <div className="space-y-2 rounded-lg border bg-muted/30 p-3">
+          <div className="space-y-2.5 rounded-card border border-border bg-card-alt p-4 sm:p-5">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant={info.variant}>{info.label}</Badge>
+              <StatusBadge tone={info.tone}>{info.label}</StatusBadge>
               {result.rule_id ? <span className="text-sm">правило #{result.rule_id}</span> : null}
               {result.exit_ids.length > 0 ? (
                 <span className="text-sm text-muted-foreground">
@@ -458,7 +620,7 @@ function RouteCheckCard() {
             </div>
             <p className="text-sm text-muted-foreground">{result.explanation}</p>
             {result.compiled_rule ? (
-              <pre className="max-h-40 overflow-auto rounded-md border bg-background p-2 text-xs">
+              <pre className="max-h-40 overflow-auto rounded-[14px] border border-border bg-card p-3 text-xs">
                 {JSON.stringify(result.compiled_rule, null, 2)}
               </pre>
             ) : null}
@@ -469,8 +631,6 @@ function RouteCheckCard() {
   );
 }
 
-/* ---------- Страница ---------- */
-
 export function SitesPage() {
   const search = useSearch({ from: "/_app/sites" });
   const queryClient = useQueryClient();
@@ -480,6 +640,7 @@ export function SitesPage() {
   const profile = useQuery(routingProfileQuery);
   const exits = useQuery(exitsQuery);
   const revisions = useQuery(routingRevisionsQuery);
+  const servers = useQuery(serversQuery);
 
   const [addOpen, setAddOpen] = useState(false);
   const [allowlistRule, setAllowlistRule] = useState<SiteRule | null>(null);
@@ -487,6 +648,8 @@ export function SitesPage() {
   const [defaultIds, setDefaultIds] = useState<number[] | null>(null);
   const [enabledDraft, setEnabledDraft] = useState<boolean | null>(null);
   const [applyJob, setApplyJob] = useState<number | null>(null);
+  const [ruleQuery, setRuleQuery] = useState("");
+  const [ruleFilter, setRuleFilter] = useState<RuleFilter>("all");
   const defaultSectionRef = useRef<HTMLDivElement | null>(null);
 
   const serverIds = profile.data?.default_exit_ids ?? [];
@@ -506,14 +669,59 @@ export function SitesPage() {
   const readyToApply = routingStatus.ready && !dirty;
 
   const latestRevision = revisions.data?.[0] ?? null;
-  const revisionBadge = !latestRevision
-    ? { text: "Ревизий нет", variant: "muted" as const }
+  const revisionInfo: { label: string; tone: ReminderTone } = !latestRevision
+    ? { label: "Ревизий нет", tone: "muted" }
     : latestRevision.status === "applied"
-      ? { text: `Применено · ревизия #${latestRevision.id}`, variant: "success" as const }
+      ? { label: `Применено · ревизия #${latestRevision.id}`, tone: "success" }
       : latestRevision.status === "pending"
-        ? { text: `Применяется · ревизия #${latestRevision.id}`, variant: "warning" as const }
-        : { text: `Ошибка ревизии #${latestRevision.id}`, variant: "destructive" as const };
+        ? { label: `Применяется · ревизия #${latestRevision.id}`, tone: "warning" }
+        : { label: `Ошибка ревизии #${latestRevision.id}`, tone: "destructive" };
+  const appliedInfo: { label: string; tone: StatusTone } = !latestRevision
+    ? { label: "Не применено", tone: "muted" }
+    : latestRevision.status === "applied"
+      ? { label: `Применено #${latestRevision.id}`, tone: "success" }
+      : latestRevision.status === "pending"
+        ? { label: `Ожидает #${latestRevision.id}`, tone: "warning" }
+        : { label: `Ошибка #${latestRevision.id}`, tone: "destructive" };
   const canSaveProfile = !currentEnabled || currentIds.length > 0;
+
+  const unappliedServers = useMemo(() => {
+    if (!latestRevision) return [];
+    return (servers.data ?? []).filter(
+      (server) =>
+        server.status !== "new" &&
+        server.status !== "delete_pending" &&
+        (server.revision_id ?? 0) < latestRevision.id,
+    );
+  }, [servers.data, latestRevision]);
+
+  const ruleExitInfo = (rule: SiteRule) => {
+    const allowedExits = rule.allowed_exit_ids
+      .map((id) => exitById.get(id))
+      .filter((exit): exit is NonNullable<typeof exit> => Boolean(exit));
+    const hasHealthy = allowedExits.some((exit) => exit.enabled && exit.health !== "down");
+    return { allowedExits, hasHealthy };
+  };
+
+  const filteredRules = useMemo(() => {
+    const term = ruleQuery.trim().toLowerCase();
+    return (sites.data ?? []).filter((rule) => {
+      const { hasHealthy } = ruleExitInfo(rule);
+      if (ruleFilter === "enabled" && !rule.enabled) return false;
+      if (ruleFilter === "disabled" && rule.enabled) return false;
+      if (ruleFilter === "issues" && (rule.enabled ? hasHealthy : true)) return false;
+      if (!term) return true;
+      const haystack = [
+        rule.name,
+        ...rule.values,
+        rule.preset_key ?? "",
+        rule.group_name ?? "",
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(term);
+    });
+  }, [sites.data, ruleQuery, ruleFilter, exitById]);
 
   useEffect(() => {
     if (search.focus === "default") {
@@ -577,425 +785,426 @@ export function SitesPage() {
     setDefaultIds(next);
   }
 
+  const revisionItems: ReminderItem[] = latestRevision
+    ? [
+        {
+          id: `revision-${latestRevision.id}`,
+          title: revisionInfo.label,
+          meta: latestRevision.created_at ? formatDateTime(latestRevision.created_at) : undefined,
+          tone: revisionInfo.tone,
+        },
+      ]
+    : [];
+  const unappliedItems: ReminderItem[] = unappliedServers.slice(0, 4).map((server) => ({
+    id: server.id,
+    title: server.name,
+    meta: `ревизия #${server.revision_id ?? 0} · последняя #${latestRevision?.id ?? "—"}`,
+    tone: "warning",
+  }));
+
+  const resetRuleFilters = () => {
+    setRuleQuery("");
+    setRuleFilter("all");
+  };
+
   return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Сайты и маршрутизация"
-        description="Профиль обязателен: без выхода по умолчанию клиентский трафик блокируется."
-        actions={
+    <div className="space-y-4">
+      <ListPage
+        header={
           <>
-            <Button
-              variant="outline"
-              onClick={() => saveProfile.mutate()}
-              disabled={!dirty || !canSaveProfile || saveProfile.isPending}
-            >
-              {saveProfile.isPending ? <Loader2 className="animate-spin" /> : null}
-              Сохранить профиль
-            </Button>
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <span>
+            <PageHeader
+              title="Сайты и маршрутизация"
+              description="Профиль обязателен: без выхода по умолчанию клиентский трафик блокируется."
+              count={filteredRules.length}
+              actions={
+                <>
                   <Button
-                    onClick={() => applyProfile.mutate()}
-                    disabled={!readyToApply || applyProfile.isPending}
+                    variant="outline"
+                    onClick={() => saveProfile.mutate()}
+                    disabled={!dirty || !canSaveProfile || saveProfile.isPending}
                   >
-                    {applyProfile.isPending ? <Loader2 className="animate-spin" /> : <ArrowRight />}
-                    Применить
+                    {saveProfile.isPending ? <Loader2 className="animate-spin" /> : null}
+                    Сохранить профиль
                   </Button>
-                </span>
-              </TooltipTrigger>
-              <TooltipContent>
-                {dirty
-                  ? "Сначала сохраните изменения профиля"
-                  : !routingStatus.enabled
-                    ? "Маршрутизация выключена"
-                    : routingStatus.defaultExits.length === 0
-                      ? "Не выбран выход по умолчанию"
-                      : routingStatus.healthyDefaultExits.length === 0
-                        ? "Ни один выход по умолчанию не доступен"
-                        : "Скомпилировать и применить ревизию на entry-узлах"}
-              </TooltipContent>
-            </Tooltip>
-          </>
-        }
-      />
-
-      {!routingStatus.loading && !routingStatus.ready ? (
-        <Alert variant="warning">
-          <ShieldCheck aria-hidden />
-          <div>
-            <AlertTitle>Проксирование не настроено</AlertTitle>
-            <AlertDescription>
-              {routingStatus.issues.length > 0
-                ? routingStatus.issues.join("; ")
-                : routingStatus.enabled === false
-                  ? "Маршрутизация выключена — entry-узлы работают в режиме block-all."
-                  : routingStatus.defaultExits.length === 0
-                    ? "Выход по умолчанию не выбран — клиентский трафик блокируется (fail-closed)."
-                    : "Все выходы по умолчанию недоступны — трафик блокируется до восстановления выхода."}
-            </AlertDescription>
-          </div>
-        </Alert>
-      ) : null}
-
-      <Card className="border-locked/40">
-        <CardContent className="flex flex-col gap-3 p-5 sm:flex-row sm:items-start">
-          <div className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-            <Lock className="size-5" aria-hidden />
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="font-semibold">Российские сайты — как есть (не проксируются)</h2>
-              <Badge variant="muted" className="gap-1">
-                <Lock className="size-3" />
-                locked
-              </Badge>
-            </div>
-            <p className="text-sm text-muted-foreground">
-              Правила <code className="rounded bg-muted px-1">geosite:category-ru</code> и{" "}
-              <code className="rounded bg-muted px-1">geoip:ru</code> жёстко зашиты в конфиг Xray и
-              всегда направлены в <code className="rounded bg-muted px-1">direct</code>. Изменить
-              это или добавить RU-домены в site rule нельзя (ошибка{" "}
-              <code className="rounded bg-muted px-1">ru_direct_locked</code>).
-            </p>
-            <p className="text-xs text-muted-foreground">
-              В умном профиле RU-сайты открываются напрямую с устройства (российский IP). В режиме
-              полного туннеля (<code className="rounded bg-muted px-1">vless://</code>) RU-трафик
-              выпускается напрямую с entry-узла — через exit-выходы он не идёт никогда.
-            </p>
-          </div>
-        </CardContent>
-      </Card>
-
-      <div
-        ref={defaultSectionRef}
-        className={cn(
-          "scroll-mt-20 rounded-xl transition-shadow",
-          search.focus === "default" && !routingStatus.ready && "ring-2 ring-warning ring-offset-2 ring-offset-background",
-        )}
-      >
-        <Card>
-          <CardHeader>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <CardTitle>Выход по умолчанию</CardTitle>
-                <CardDescription>
-                  Зарубежные сайты без явного правила идут через этот упорядоченный список выходов.
-                </CardDescription>
-              </div>
-              <div className="flex items-center gap-2">
-                <Badge variant={revisionBadge.variant}>{revisionBadge.text}</Badge>
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch
-                    checked={currentEnabled}
-                    onCheckedChange={(checked) => setEnabledDraft(checked)}
-                    aria-label="Маршрутизация включена"
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span>
+                        <Button
+                          onClick={() => applyProfile.mutate()}
+                          disabled={!readyToApply || applyProfile.isPending}
+                        >
+                          {applyProfile.isPending ? <Loader2 className="animate-spin" /> : <ArrowRight />}
+                          Применить
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>
+                      {dirty
+                        ? "Сначала сохраните изменения профиля"
+                        : !routingStatus.enabled
+                          ? "Маршрутизация выключена"
+                          : routingStatus.defaultExits.length === 0
+                            ? "Не выбран выход по умолчанию"
+                            : routingStatus.healthyDefaultExits.length === 0
+                              ? "Ни один выход по умолчанию не доступен"
+                              : "Скомпилировать и применить ревизию на entry-узлах"}
+                    </TooltipContent>
+                  </Tooltip>
+                </>
+              }
+              search={
+                <div className="relative">
+                  <Search
+                    className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden
                   />
-                  Включена
-                </label>
-              </div>
-            </div>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            {currentIds.length === 0 ? (
+                  <Input
+                    type="search"
+                    value={ruleQuery}
+                    onChange={(event) => setRuleQuery(event.target.value)}
+                    placeholder="Поиск по правилу, домену или группе"
+                    aria-label="Поиск правил сайтов"
+                    className="rounded-full bg-card-alt pl-9"
+                  />
+                </div>
+              }
+              filter={
+                <Select value={ruleFilter} onValueChange={(value) => setRuleFilter(value as RuleFilter)}>
+                  <SelectTrigger className="w-full sm:w-52" aria-label="Фильтр правил сайтов">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {(Object.keys(RULE_FILTER_LABELS) as RuleFilter[]).map((value) => (
+                      <SelectItem key={value} value={value}>
+                        {RULE_FILTER_LABELS[value]}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              }
+            />
+
+            {!routingStatus.loading && !routingStatus.ready ? (
               <Alert variant="warning">
-                <TriangleAlert aria-hidden />
+                <ShieldAlert aria-hidden />
                 <div>
-                  <AlertTitle>Выход по умолчанию не выбран</AlertTitle>
+                  <AlertTitle>Проксирование не настроено</AlertTitle>
                   <AlertDescription>
-                    Пока список пуст, маршрутизацию нельзя включить: весь клиентский трафик будет
-                    блокироваться. Добавьте хотя бы один доступный выход.
+                    {routingStatus.issues.length > 0
+                      ? routingStatus.issues.join("; ")
+                      : routingStatus.enabled === false
+                        ? "Маршрутизация выключена — entry-узлы работают в режиме block-all."
+                        : routingStatus.defaultExits.length === 0
+                          ? "Выход по умолчанию не выбран — клиентский трафик блокируется (fail-closed)."
+                          : "Все выходы по умолчанию недоступны — трафик блокируется до восстановления выхода."}
                   </AlertDescription>
                 </div>
               </Alert>
             ) : null}
-
-            {availableExits.length === 0 ? (
-              <EmptyState
-                icon={Globe2}
-                title="Нет доступных выходов"
-                description="Сначала добавьте exit-узел или внешний прокси в разделе «Выходы»."
-                action={
-                  <Button asChild variant="outline" size="sm">
-                    <a href="/exits">Перейти к выходам</a>
-                  </Button>
-                }
-              />
-            ) : (
-              <div className="grid gap-2 sm:grid-cols-2">
-                {availableExits.map((exit) => {
-                  const checked = currentIds.includes(exit.id);
-                  const order = currentIds.indexOf(exit.id);
-                  return (
-                    <label
-                      key={exit.id}
-                      className={cn(
-                        "flex cursor-pointer items-center gap-3 rounded-lg border p-2.5 text-sm transition-colors hover:bg-accent",
-                        checked && "border-primary/60 bg-primary/5",
-                      )}
-                    >
-                      <input
-                        type="checkbox"
-                        className="size-4 accent-[var(--primary)]"
-                        checked={checked}
-                        onChange={() => {
-                          setDefaultIds(
-                            checked
-                              ? currentIds.filter((id) => id !== exit.id)
-                              : [...currentIds, exit.id],
-                          );
-                        }}
-                        aria-label={`Выход по умолчанию: ${exit.label}`}
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2">
-                          <span className="font-medium">{exit.label}</span>
-                          <span className="text-xs text-muted-foreground">{regionLabel(exit.region)}</span>
-                        </span>
-                        <span className="block text-xs text-muted-foreground">
-                          {exit.enabled ? (exit.health === "up" ? "доступен" : exit.health === "down" ? "недоступен" : "не проверен") : "отключён"}
-                          {exit.last_delay_ms ? ` · ${exit.last_delay_ms} мс` : ""}
-                        </span>
-                      </span>
-                      {checked ? (
-                        <span className="flex shrink-0 items-center gap-0.5">
-                          <Badge variant="secondary">#{order + 1}</Badge>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-6"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              moveDefault(exit.id, -1);
-                            }}
-                            disabled={order === 0}
-                            aria-label={`Выше: ${exit.label}`}
-                          >
-                            <ArrowUp className="size-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="size-6"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              moveDefault(exit.id, 1);
-                            }}
-                            disabled={order === currentIds.length - 1}
-                            aria-label={`Ниже: ${exit.label}`}
-                          >
-                            <ArrowDown className="size-3.5" />
-                          </Button>
-                        </span>
-                      ) : null}
-                    </label>
-                  );
-                })}
+          </>
+        }
+        aside={
+          <>
+            <ReminderCard
+              title="Статус ревизии"
+              count={latestRevision ? `#${latestRevision.id}` : "—"}
+              icon={RefreshCw}
+              items={revisionItems}
+              loading={revisions.isLoading}
+              emptyText="Ревизий ещё не было"
+              tone={revisionInfo.tone}
+              action={
+                <Link
+                  to="/settings"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
+                >
+                  История ревизий
+                  <ArrowRight className="size-4" />
+                </Link>
+              }
+            />
+            <ReminderCard
+              title="Не применено на узлах"
+              count={unappliedServers.length}
+              icon={Server}
+              items={unappliedItems}
+              loading={revisions.isLoading || servers.isLoading}
+              emptyText="Все узлы на последней ревизии"
+              tone="warning"
+              action={
+                <Link
+                  to="/servers"
+                  className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
+                >
+                  Все серверы
+                  <ArrowRight className="size-4" />
+                </Link>
+              }
+            />
+          </>
+        }
+      >
+        <Card>
+          <CardContent className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start sm:p-6">
+            <div className="flex size-12 shrink-0 items-center justify-center rounded-[16px] border border-border bg-card-alt text-muted-foreground">
+              <Lock className="size-6" aria-hidden />
+            </div>
+            <div className="min-w-0 space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <h2 className="text-lg font-semibold leading-snug tracking-tight text-foreground sm:text-[19px]">
+                  Российские сайты — как есть (не проксируются)
+                </h2>
+                <Badge variant="muted" className="gap-1.5">
+                  <Lock className="size-3.5" aria-hidden />
+                  locked
+                </Badge>
               </div>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-muted-foreground">
-                {dirty
-                  ? "Изменения не сохранены — нажмите «Сохранить профиль»."
-                  : "Порядок выходов применяется как приоритет балансировщика leastPing."}
+              <p className="text-sm leading-relaxed text-muted-foreground">
+                Правила <code className="rounded-md border border-border bg-card-alt px-1.5 py-0.5 text-[12.5px]">geosite:category-ru</code> и{" "}
+                <code className="rounded-md border border-border bg-card-alt px-1.5 py-0.5 text-[12.5px]">geoip:ru</code> жёстко зашиты в конфиг Xray и
+                всегда направлены в <code className="rounded-md border border-border bg-card-alt px-1.5 py-0.5 text-[12.5px]">direct</code>. Изменить
+                это или добавить RU-домены в site rule нельзя (ошибка{" "}
+                <code className="rounded-md border border-border bg-card-alt px-1.5 py-0.5 text-[12.5px]">ru_direct_locked</code>).
               </p>
-              <div className="flex gap-2">
-                {dirty ? (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setDefaultIds(null);
-                      setEnabledDraft(null);
-                    }}
-                  >
-                    <X />
-                    Отменить изменения
-                  </Button>
-                ) : null}
-                <Button size="sm" onClick={() => saveProfile.mutate()} disabled={!dirty || !canSaveProfile || saveProfile.isPending}>
-                  {saveProfile.isPending ? <Loader2 className="animate-spin" /> : null}
-                  Сохранить
-                </Button>
-              </div>
+              <p className="text-[13px] leading-relaxed text-muted-foreground">
+                В умном профиле RU-сайты открываются напрямую с устройства (российский IP). В режиме
+                полного туннеля (<code className="rounded-md border border-border bg-card-alt px-1.5 py-0.5 text-[12.5px]">vless://</code>) RU-трафик
+                выпускается напрямую с entry-узла — через exit-выходы он не идёт никогда.
+              </p>
             </div>
           </CardContent>
         </Card>
-      </div>
 
-      <Card>
-        <CardHeader className="flex-row items-start justify-between gap-3">
-          <div>
-            <CardTitle>Правила по сайтам</CardTitle>
-            <CardDescription>
-              Каждое правило разрешает только выбранные выходы. Если все они недоступны — трафик
-              блокируется (fail-closed).
-            </CardDescription>
-          </div>
-          <Button onClick={() => setAddOpen(true)}>
-            <Plus />
-            Добавить сайт
-          </Button>
-        </CardHeader>
-        <CardContent>
-          <QueryState
-            isLoading={sites.isLoading}
-            isError={sites.isError}
-            error={sites.error}
-            onRetry={() => void sites.refetch()}
-            rows={3}
-          >
-            {(sites.data ?? []).length === 0 ? (
-              <EmptyState
-                icon={Globe2}
-                title="Правил пока нет"
-                description="Добавьте Anthropic, OpenAI, Google, Telegram, GitHub или свои домены — трафик пойдёт только через выбранные выходы."
-                action={
-                  <Button onClick={() => setAddOpen(true)}>
-                    <Plus />
-                    Добавить сайт
-                  </Button>
-                }
-              />
-            ) : (
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Правило</TableHead>
-                      <TableHead>Домены</TableHead>
-                      <TableHead>Разрешённые выходы</TableHead>
-                      <TableHead>Статус</TableHead>
-                      <TableHead className="w-20" aria-label="Действия" />
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {(sites.data ?? []).map((rule) => {
-                      const allowedExits = rule.allowed_exit_ids
-                        .map((id) => exitById.get(id))
-                        .filter((exit): exit is NonNullable<typeof exit> => Boolean(exit));
-                      const hasHealthy = allowedExits.some(
-                        (exit) => exit.enabled && exit.health !== "down",
-                      );
-                      return (
-                        <TableRow key={rule.id}>
-                          <TableCell>
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-medium">{rule.name}</span>
-                              {rule.group_name ? (
-                                <Badge variant="secondary" className="font-normal">
-                                  группа: {rule.group_name}
-                                </Badge>
-                              ) : (
-                                <Badge variant="muted" className="font-normal">
-                                  глобально
-                                </Badge>
-                              )}
-                            </div>
-                            <div className="text-xs text-muted-foreground">
-                              {matchTypeLabel(rule.match_type)}
-                              {rule.preset_key ? ` · пресет ${rule.preset_key}` : ""}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex max-w-64 flex-wrap gap-1">
-                              {rule.values.slice(0, 3).map((value) => (
-                                <Badge key={value} variant="muted" className="font-mono font-normal">
-                                  {value}
-                                </Badge>
-                              ))}
-                              {rule.values.length > 3 ? (
-                                <Badge variant="outline">+{rule.values.length - 3}</Badge>
-                              ) : null}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap items-center gap-1">
-                              {allowedExits.length === 0 ? (
-                                <span className="text-xs text-destructive">нет выходов — block</span>
-                              ) : (
-                                allowedExits.map((exit) => (
-                                  <span
-                                    key={exit.id}
-                                    className={cn(
-                                      "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs",
-                                      exit.enabled && exit.health !== "down"
-                                        ? "border-success/40 text-success"
-                                        : "border-border text-muted-foreground",
-                                    )}
-                                    title={
-                                      !exit.enabled
-                                        ? "Выход отключён"
-                                        : exit.health === "down"
-                                          ? "Выход недоступен"
-                                          : "Выход доступен"
-                                    }
-                                  >
-                                    <span
-                                      className={cn(
-                                        "size-1.5 rounded-full",
-                                        exit.enabled && exit.health !== "down" ? "bg-success" : "bg-muted-foreground",
-                                      )}
-                                    />
-                                    {exit.label}
-                                  </span>
-                                ))
-                              )}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="space-y-1">
-                              <Switch
-                                checked={rule.enabled}
-                                onCheckedChange={(checked) => toggleRule.mutate({ rule, enabled: checked })}
-                                aria-label={`Включить правило ${rule.name}`}
-                              />
-                              {!hasHealthy && rule.enabled ? (
-                                <p className="text-xs text-warning">правило блокирует трафик</p>
-                              ) : null}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex items-center gap-1">
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    onClick={() => setAllowlistRule(rule)}
-                                    aria-label={`Разрешённые выходы для ${rule.name}`}
-                                  >
-                                    <Cog className="size-4" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent>Разрешённые выходы (allowlist)</TooltipContent>
-                              </Tooltip>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="text-muted-foreground hover:text-destructive"
-                                onClick={() => setDeleteRule(rule)}
-                                aria-label={`Удалить правило ${rule.name}`}
-                              >
-                                <Trash2 className="size-4" />
-                              </Button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      );
-                    })}
-                  </TableBody>
-                </Table>
+        <div
+          ref={defaultSectionRef}
+          className={cn(
+            "scroll-mt-20 rounded-card transition-shadow",
+            search.focus === "default" && !routingStatus.ready && "ring-2 ring-warning ring-offset-2 ring-offset-background",
+          )}
+        >
+          <Card>
+            <CardHeader>
+              <div className="flex flex-col gap-4 xl:flex-row xl:items-start xl:justify-between">
+                <div className="min-w-0 space-y-1.5 xl:flex-1">
+                  <CardTitle>Выход по умолчанию</CardTitle>
+                  <CardDescription>
+                    Зарубежные сайты без явного правила идут через этот упорядоченный список выходов.
+                  </CardDescription>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-4">
+                  <StatusBadge tone={revisionInfo.tone}>{revisionInfo.label}</StatusBadge>
+                  <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium text-foreground">
+                    <Switch
+                      checked={currentEnabled}
+                      onCheckedChange={(checked) => setEnabledDraft(checked)}
+                      aria-label="Маршрутизация включена"
+                    />
+                    Включена
+                  </label>
+                </div>
               </div>
-            )}
-          </QueryState>
-        </CardContent>
-      </Card>
+            </CardHeader>
+            <CardContent className="space-y-5">
+              {currentIds.length === 0 ? (
+                <Alert variant="warning">
+                  <TriangleAlert aria-hidden />
+                  <div>
+                    <AlertTitle>Выход по умолчанию не выбран</AlertTitle>
+                    <AlertDescription>
+                      Пока список пуст, маршрутизацию нельзя включить: весь клиентский трафик будет
+                      блокироваться. Добавьте хотя бы один доступный выход.
+                    </AlertDescription>
+                  </div>
+                </Alert>
+              ) : null}
 
-      <RouteCheckCard />
+              {availableExits.length === 0 ? (
+                <EmptyState
+                  icon={Globe2}
+                  title="Нет доступных выходов"
+                  description="Сначала добавьте exit-узел или внешний прокси в разделе «Выходы»."
+                  action={
+                    <Button asChild variant="outline" size="sm">
+                      <a href="/exits">Перейти к выходам</a>
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="grid gap-3.5 sm:grid-cols-2">
+                  {availableExits.map((exit) => {
+                    const checked = currentIds.includes(exit.id);
+                    const order = currentIds.indexOf(exit.id);
+                    return (
+                      <label
+                        key={exit.id}
+                        className={cn(
+                          "flex cursor-pointer items-center gap-3 rounded-[14px] border border-border bg-card-alt p-4 text-sm transition-colors hover:border-primary/30 hover:bg-accent",
+                          checked && "border-primary/60 bg-primary/5",
+                        )}
+                      >
+                        <input
+                          type="checkbox"
+                          className="size-5 shrink-0 accent-[var(--primary)]"
+                          checked={checked}
+                          onChange={() => {
+                            setDefaultIds(
+                              checked
+                                ? currentIds.filter((id) => id !== exit.id)
+                                : [...currentIds, exit.id],
+                            );
+                          }}
+                          aria-label={`Выход по умолчанию: ${exit.label}`}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="text-[15px] font-semibold leading-snug">{exit.label}</span>
+                            <span className="text-[13px] text-muted-foreground">
+                              {regionLabel(exit.region)}
+                            </span>
+                          </span>
+                          <span className="mt-1 block text-[13px] leading-snug text-muted-foreground">
+                            {exit.enabled ? (exit.health === "up" ? "доступен" : exit.health === "down" ? "недоступен" : "не проверен") : "отключён"}
+                            {exit.last_delay_ms ? ` · ${exit.last_delay_ms} мс` : ""}
+                          </span>
+                        </span>
+                        {checked ? (
+                          <span className="flex shrink-0 items-center gap-1">
+                            <Badge variant="secondary">#{order + 1}</Badge>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-9"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                moveDefault(exit.id, -1);
+                              }}
+                              disabled={order === 0}
+                              aria-label={`Выше: ${exit.label}`}
+                            >
+                              <ArrowUp className="size-4" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              className="size-9"
+                              onClick={(event) => {
+                                event.preventDefault();
+                                moveDefault(exit.id, 1);
+                              }}
+                              disabled={order === currentIds.length - 1}
+                              aria-label={`Ниже: ${exit.label}`}
+                            >
+                              <ArrowDown className="size-4" />
+                            </Button>
+                          </span>
+                        ) : null}
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <p className="text-[13px] leading-relaxed text-muted-foreground">
+                  {dirty
+                    ? "Изменения не сохранены — нажмите «Сохранить профиль»."
+                    : "Порядок выходов применяется как приоритет балансировщика leastPing."}
+                </p>
+                <div className="flex flex-wrap gap-2.5">
+                  {dirty ? (
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        setDefaultIds(null);
+                        setEnabledDraft(null);
+                      }}
+                    >
+                      <X />
+                      Отменить изменения
+                    </Button>
+                  ) : null}
+                  <Button onClick={() => saveProfile.mutate()} disabled={!dirty || !canSaveProfile || saveProfile.isPending}>
+                    {saveProfile.isPending ? <Loader2 className="animate-spin" /> : null}
+                    Сохранить
+                  </Button>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+
+        <Card>
+          <CardHeader className="gap-4 sm:flex-row sm:items-start sm:justify-between">
+            <div className="min-w-0 space-y-1.5">
+              <CardTitle>Правила по сайтам</CardTitle>
+              <CardDescription>
+                Каждое правило разрешает только выбранные выходы. Если все они недоступны — трафик
+                блокируется (fail-closed).
+              </CardDescription>
+            </div>
+            <Button onClick={() => setAddOpen(true)} disabled={presets.isLoading}>
+              {presets.isLoading ? <Loader2 className="animate-spin" /> : <Plus />}
+              Добавить сайт
+            </Button>
+          </CardHeader>
+          <CardContent>
+            <QueryState
+              isLoading={sites.isLoading}
+              isError={sites.isError}
+              error={sites.error}
+              onRetry={() => void sites.refetch()}
+              rows={3}
+            >
+              {(sites.data ?? []).length === 0 ? (
+                <EmptyState
+                  icon={Globe2}
+                  title="Правил пока нет"
+                  description="Добавьте Anthropic, OpenAI, Google, Telegram, GitHub или свои домены — трафик пойдёт только через выбранные выходы."
+                  action={
+                    <Button onClick={() => setAddOpen(true)}>
+                      <Plus />
+                      Добавить сайт
+                    </Button>
+                  }
+                />
+              ) : filteredRules.length === 0 ? (
+                <EmptyState
+                  icon={Search}
+                  title="Правила не найдены"
+                  description="Измените поисковый запрос или сбросьте фильтр."
+                  action={
+                    <Button variant="outline" onClick={resetRuleFilters}>
+                      Сбросить фильтр
+                    </Button>
+                  }
+                />
+              ) : (
+                <div className="space-y-2.5">
+                  {filteredRules.map((rule) => {
+                    const { allowedExits, hasHealthy } = ruleExitInfo(rule);
+                    return (
+                      <RuleRow
+                        key={rule.id}
+                        rule={rule}
+                        exitLabels={allowedExits.map((exit) => exit.label)}
+                        hasHealthy={hasHealthy}
+                        appliedInfo={appliedInfo}
+                        onToggle={(enabled) => toggleRule.mutate({ rule, enabled })}
+                        onOpenAllowlist={() => setAllowlistRule(rule)}
+                        onDelete={() => setDeleteRule(rule)}
+                      />
+                    );
+                  })}
+                </div>
+              )}
+            </QueryState>
+          </CardContent>
+        </Card>
+
+        <RouteCheckCard />
+      </ListPage>
 
       <AddSiteDialog
         open={addOpen}

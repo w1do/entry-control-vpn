@@ -43,15 +43,15 @@ const ICONS = {
 
 const TONE_CLASSES: Record<ToastVariant, string> = {
   default: "border-border bg-card text-card-foreground",
-  success: "border-emerald-500/30 bg-emerald-500/10 text-foreground",
-  warning: "border-amber-500/40 bg-amber-500/10 text-foreground",
+  success: "border-success/30 bg-success/10 text-foreground",
+  warning: "border-warning/40 bg-warning/10 text-foreground",
   error: "border-destructive/40 bg-destructive/10 text-foreground",
 };
 
 const ICON_CLASSES: Record<ToastVariant, string> = {
   default: "text-muted-foreground",
-  success: "text-emerald-500",
-  warning: "text-amber-500",
+  success: "text-success",
+  warning: "text-warning",
   error: "text-destructive",
 };
 
@@ -115,7 +115,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               key={item.id}
               role="status"
               className={cn(
-                "pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-lg border p-4 shadow-lg backdrop-blur transition-all animate-in slide-in-from-bottom-2",
+                "pointer-events-auto flex w-full max-w-sm items-start gap-3 rounded-card border border-border p-4 transition-all animate-in slide-in-from-bottom-2",
                 TONE_CLASSES[item.variant],
               )}
             >

@@ -39,7 +39,9 @@ export function TunnelOperationsDialog({
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <ScrollText className="size-5 text-muted-foreground" />
+            <span className="flex size-9 items-center justify-center rounded-[14px] border border-border bg-card-alt text-muted-foreground">
+              <ScrollText className="size-4.5" aria-hidden />
+            </span>
             Журнал операций
           </DialogTitle>
           <DialogDescription>
@@ -64,8 +66,8 @@ export function TunnelOperationsDialog({
           ) : (
             <div className="space-y-3">
               {(operations.data ?? []).map((operation) => (
-                <div key={operation.id} className="rounded-lg border">
-                  <div className="flex flex-wrap items-center gap-2 border-b bg-muted/30 px-3 py-2 text-sm">
+                <div key={operation.id} className="overflow-hidden rounded-[14px] border border-border bg-card-alt/40">
+                  <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card-alt px-4 py-3 text-sm">
                     <JobStatusBadge status={operation.status} />
                     <span className="font-medium">
                       {ACTION_LABELS[operation.action ?? ""] ?? operation.type}
@@ -82,13 +84,15 @@ export function TunnelOperationsDialog({
                   </div>
 
                   {operation.error ? (
-                    <p className="border-b px-3 py-2 text-sm text-destructive">{operation.error}</p>
+                    <p className="border-b border-border px-4 py-2.5 text-sm text-destructive">
+                      {operation.error}
+                    </p>
                   ) : null}
 
                   {operation.steps.length === 0 ? (
-                    <p className="px-3 py-2 text-sm text-muted-foreground">Шагов пока нет.</p>
+                    <p className="px-4 py-3 text-sm text-muted-foreground">Шагов пока нет.</p>
                   ) : (
-                    <ul className="space-y-1 px-3 py-2 text-sm">
+                    <ul className="space-y-1 px-4 py-3 text-sm">
                       {operation.steps.map((step) => (
                         <li key={step.seq} className="flex items-start gap-2">
                           <span

@@ -1,7 +1,7 @@
 import { AlertTriangle } from "lucide-react";
 import type { ReactNode } from "react";
+import { ListSkeleton } from "@/components/domain/skeleton";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { errorMessage } from "@/lib/api-error";
 
 interface QueryStateProps {
@@ -16,17 +16,11 @@ interface QueryStateProps {
 /** Скелетоны при загрузке и понятная ошибка с повтором. */
 export function QueryState({ isLoading, isError, error, onRetry, rows = 3, children }: QueryStateProps) {
   if (isLoading) {
-    return (
-      <div className="space-y-3" aria-busy="true" aria-live="polite">
-        {Array.from({ length: rows }).map((_, index) => (
-          <Skeleton key={index} className="h-16 w-full" />
-        ))}
-      </div>
-    );
+    return <ListSkeleton rows={rows} />;
   }
   if (isError) {
     return (
-      <div className="flex flex-col items-start gap-3 rounded-xl border border-destructive/30 bg-destructive/5 p-5">
+      <div className="flex flex-col items-start gap-3 rounded-card border border-destructive/30 bg-destructive/5 p-5">
         <div className="flex items-center gap-2 font-medium text-destructive">
           <AlertTriangle className="size-4" aria-hidden />
           Не удалось загрузить данные

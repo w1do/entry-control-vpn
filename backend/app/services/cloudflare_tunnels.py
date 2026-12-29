@@ -154,6 +154,10 @@ def settings_to_dict(row: CloudflareSettings | None) -> dict[str, Any]:
     }
 
 
+async def get_settings(db: AsyncSession) -> dict[str, Any]:
+    return settings_to_dict(await db.get(CloudflareSettings, 1))
+
+
 def tunnel_kind(tunnel: CloudflareTunnel) -> str:
     """``external`` when the tunnel has no panel server, ``server`` otherwise."""
     return KIND_EXTERNAL if tunnel.server_id is None else KIND_SERVER
@@ -2576,17 +2580,22 @@ async def _cleanup_tunnel_remote(
 
 
 async def list_operations(
-    db: AsyncSession, tunnel_id: int, *, limit: int = 50
+    db: AsyncSession,
+    tunnel_id: int,
+    *,
+    limit: int = 50,
+    before_id: int | None = None,
 ) -> list[dict[str, Any]]:
     tunnel = await db.get(CloudflareTunnel, tunnel_id)
     if tunnel is None:
         raise ApiError("tunnel_not_found", "Туннель не найден", 404)
+    stmt = select(Job).where(Job.type.in_(JOB_TYPES))
+    if before_id is not None:
+        stmt = stmt.where(Job.id < before_id)
     jobs = list(
         (
             await db.scalars(
-                select(Job)
-                .where(Job.type.in_(JOB_TYPES))
-                .order_by(Job.id.desc())
+                stmt.order_by(Job.id.desc())
                 .limit(200)
             )
         ).all()

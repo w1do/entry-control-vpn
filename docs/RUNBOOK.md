@@ -437,6 +437,23 @@ unset NEW_ADMIN_PASSWORD
 - Подписки клиентов: токен `/sub/{token}` отзывается вместе с клиентом; при подозрении на
   утечку удалите клиента и создайте нового (UUID и токен новые).
 
+### 6.6 Ключи MCP
+
+- Выдача (в окружении панели; без `--scopes` — `*:read`):
+  `docker compose -f deploy/docker-compose.yml --env-file deploy/.env run --rm --no-deps --entrypoint python app -m app.mcp.keys create --name "agent" --scopes "servers:read,clients:write"`.
+  Ключ `mcp_<id>_<secret>` печатается один раз; в БД хранится только sha256. Храните ключ
+  в менеджере секретов, передавайте агенту заголовком `Authorization: Bearer mcp_<id>_<secret>`,
+  не пишите в репозиторий и логи.
+- Список: `... -m app.mcp.keys list` (id, name, scopes, created_at, last_used_at, revoked_at,
+  active) или Настройки → «MCP-ключи» (read-only, `GET /api/v1/mcp-keys`).
+- Отзыв при компрометации или ротации: `... -m app.mcp.keys revoke --id <id>`. Отозванный ключ
+  сразу получает 401 на следующем запросе; при необходимости выдайте новый. Redeploy не нужен.
+- Изменения через MCP видны в журнале аудита как `mcp.<tool>` с `actor=agent:<key_id>`; ключи
+  и секреты в логи не попадают.
+- Лимит запросов на ключ — `MCP_RATE_LIMIT_REQUESTS` / `MCP_RATE_LIMIT_WINDOW_SECONDS`
+  (по умолчанию 120 за 60 с); превышение — 429 `rate_limited` с `Retry-After`.
+  Подключение, scopes и каталог инструментов — [MCP.md](MCP.md).
+
 ## 7. Обновление Xray, geodata и агента
 
 - Версия Xray пинится (`XRAY_VERSION`, сейчас 26.11.9) и проверяется на узле. Порядок:
@@ -815,6 +832,9 @@ curl -fsS -b cookies.txt -H "X-CSRF-Token: $CSRF" -X DELETE \
 | Адрес отдаёт 502/530 при статусе `active` | §9.9: нажать «Проверить», приложение на `127.0.0.1:<port>` узла, логи cloudflared |
 | Туннель `cleanup_required` | §9.6: журнал операций, повтор очистки `POST .../cleanup` |
 | Создание туннеля падает на токене/SSH | §9.1 (токен и зона), §9.2 (root/`sudo -n`, исходящий HTTPS на GitHub/Cloudflare) |
+| MCP-клиент получает 401 | ключ не передан/неверный/отозван: заголовок `Authorization: Bearer mcp_<id>_<secret>`, проверить `python -m app.mcp.keys list`, при необходимости выдать новый (§6.6) |
+| MCP отвечает 429 `rate_limited` | превышен лимит ключа: подождать `Retry-After` или поднять `MCP_RATE_LIMIT_REQUESTS`; другие ключи не затронуты |
+| MCP-инструмент вернул `forbidden` | у ключа нет нужного scope (`details.required_scope`); состояние не менялось — выдать ключ с нужным scope (§6.6) |
 | Диск панели заполнен | `du -sh /var/lib/docker/volumes/*`, старые бэкапы/логи, ротация |
 
 ## 11. Чек-лист после инцидента

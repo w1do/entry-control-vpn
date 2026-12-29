@@ -35,11 +35,10 @@ cd /opt/entry-control-panel
 
 | Роль | Имя | Адрес |
 |---|---|---|
-| entry (LV) | `lv-entry` | `168.222.255.63` |
-| exit (US) | `us-den` | `45.66.164.33` |
-| exit (US) | `us-vlad` | `45.66.164.9` |
+| entry (LV) | `lv-latvia` | `217.147.15.44` |
+| exit (US) | `us-usa` | `193.233.87.246` |
 
-Клиенты: `Den` → выход `us-den`, `VladUSA` → выход `us-vlad`. Вход у обоих — `lv-entry`.
+Клиенты: `Den` и `VladUSA` идут через вход `lv-latvia` и выход `us-usa`.
 
 Текущая панель (до переезда) работает на WSL с внешними туннелями
 (`start-panel.sh`). На новом Linux-хосте используется автономный стек

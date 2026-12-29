@@ -6,6 +6,7 @@ import {
   Link2,
   Loader2,
   Pencil,
+  Server,
   Trash2,
   TriangleAlert,
   Users,
@@ -15,6 +16,9 @@ import { ClientFormDialog } from "@/components/clients/client-form-dialog";
 import { ConnectDialog } from "@/components/clients/connect-dialog";
 import { QueryState } from "@/components/common/query-state";
 import { StatCard } from "@/components/common/stat-card";
+import { ListRow } from "@/components/domain/list-row";
+import { PageHeader } from "@/components/domain/page-header";
+import { ServerStatusBadge, StatusBadge, type StatusTone } from "@/components/domain/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,13 +32,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { PageHeader } from "@/components/ui/page-header";
 import { Progress } from "@/components/ui/progress";
-import { ServerStatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import { api } from "@/lib/api";
 import { errorMessage } from "@/lib/api-error";
-import type { ClientStats } from "@/lib/api-types";
+import type { Client, ClientStats } from "@/lib/api-types";
 import { clientQuery, clientStatsQuery, queryKeys, serversQuery } from "@/lib/queries";
 import { useToast } from "@/lib/toast";
 import {
@@ -49,6 +51,15 @@ function rangeTotal(value: ClientStats["traffic_24h"]): number {
   return normalizeTraffic(value).total;
 }
 
+function clientStatus(client: Client, used: number): { label: string; tone: StatusTone } {
+  const limit = client.traffic_limit_bytes ?? null;
+  const exceeded = client.status === "limit" || Boolean(limit && used >= limit);
+  if (exceeded) return { label: "Лимит исчерпан", tone: "destructive" };
+  if (!client.enabled || client.status === "disabled") return { label: "Отключён", tone: "muted" };
+  if (limit && used / limit >= 0.8) return { label: "Лимит на исходе", tone: "warning" };
+  return { label: "Активен", tone: "success" };
+}
+
 export function ClientDetailPage() {
   const params = useParams({ from: "/_app/clients/$clientId" });
   const clientId = Number(params.clientId);
@@ -59,7 +70,7 @@ export function ClientDetailPage() {
   const data = client.data;
   const stats = useQuery(clientStatsQuery(clientId));
   const servers = useQuery(serversQuery);
-  const [, setConnectOpen] = useState(false);
+  const [connectOpen, setConnectOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
 
@@ -93,6 +104,7 @@ export function ClientDetailPage() {
   const limit = data?.traffic_limit_bytes ?? null;
   const limitPercent = limit ? percent(usedTotal, limit) : 0;
   const limitReached = Boolean(limit && usedTotal >= limit);
+  const status = data ? clientStatus(data, usedTotal) : null;
   const entryNodes = (servers.data ?? []).filter(
     (server) =>
       (server.roles === "entry" || server.roles === "both") &&
@@ -100,9 +112,9 @@ export function ClientDetailPage() {
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <div>
-        <Button asChild variant="ghost" size="sm" className="-ml-2 mb-2">
+        <Button asChild variant="ghost" size="sm" className="-ml-2">
           <Link to="/clients">
             <ArrowLeft />
             К списку клиентов
@@ -117,16 +129,16 @@ export function ClientDetailPage() {
         onRetry={() => void client.refetch()}
         rows={4}
       >
-        {data ? (
+        {data && status ? (
           <>
             <PageHeader
               title={data.name}
               description={
                 <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant={!data.enabled ? "muted" : data.status === "limit" ? "destructive" : "success"}>
-                    {!data.enabled ? "Отключён" : data.status === "limit" ? "Лимит исчерпан" : "Активен"}
+                  <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                  <Badge variant="muted" className="font-mono font-normal">
+                    {data.email_tag}
                   </Badge>
-                  <Badge variant="muted">{data.email_tag}</Badge>
                   {data.last_seen_at ? (
                     <span className="text-xs text-muted-foreground">
                       последняя активность {formatRelative(data.last_seen_at)}
@@ -198,14 +210,10 @@ export function ClientDetailPage() {
                 value={formatBytes(rangeTotal(statsData?.traffic_7d))}
                 icon={Users}
               />
-              <StatCard
-                label="Трафик за 30 дней"
-                value={formatBytes(total30)}
-                icon={Users}
-              />
+              <StatCard label="Трафик за 30 дней" value={formatBytes(total30)} icon={Users} />
             </div>
 
-            <div className="grid gap-6 lg:grid-cols-3">
+            <div className="grid gap-4 lg:grid-cols-3">
               <Card className="lg:col-span-2">
                 <CardHeader>
                   <CardTitle>Реквизиты клиента</CardTitle>
@@ -217,7 +225,7 @@ export function ClientDetailPage() {
                   <div className="space-y-1">
                     <p className="text-xs text-muted-foreground">UUID</p>
                     <div className="flex items-center gap-2">
-                      <code className="min-w-0 flex-1 break-all rounded-md border bg-muted/40 p-2 text-xs">
+                      <code className="min-w-0 flex-1 break-all rounded-[14px] border border-border bg-card-alt p-2.5 text-xs">
                         {data.uuid}
                       </code>
                       <CopyButton value={data.uuid} label="Копировать" />
@@ -236,7 +244,7 @@ export function ClientDetailPage() {
                       <div className="sm:col-span-2">
                         <p className="text-xs text-muted-foreground">Токен подписки</p>
                         <div className="mt-1 flex items-center gap-2">
-                          <code className="min-w-0 flex-1 break-all rounded-md border bg-muted/40 p-2 text-xs">
+                          <code className="min-w-0 flex-1 break-all rounded-[14px] border border-border bg-card-alt p-2.5 text-xs">
                             /sub/{data.sub_token}
                           </code>
                           <CopyButton value={data.sub_token} label="Копировать" />
@@ -247,7 +255,7 @@ export function ClientDetailPage() {
                 </CardContent>
               </Card>
 
-              <div className="space-y-6">
+              <div className="space-y-4">
                 <Card>
                   <CardHeader>
                     <CardTitle className="text-base">Доступ</CardTitle>
@@ -332,19 +340,21 @@ export function ClientDetailPage() {
                 {entryNodes.length > 0 ? (
                   <Card>
                     <CardHeader>
-                      <CardTitle className="text-base">Entry-узлы</CardTitle>
+                      <CardTitle>Entry-узлы</CardTitle>
                       <CardDescription>
                         {data.group_entry_server_id
                           ? "Клиент зарегистрирован только на entry-узле своей группы настроек"
                           : "Клиент включён на всех entry-узлах с применённой ревизией"}
                       </CardDescription>
                     </CardHeader>
-                    <CardContent className="space-y-2">
+                    <CardContent className="space-y-2.5">
                       {entryNodes.map((node) => (
-                        <div key={node.id} className="flex items-center justify-between gap-2 text-sm">
-                          <span>{node.name}</span>
-                          <ServerStatusBadge status={node.status} />
-                        </div>
+                        <ListRow
+                          key={node.id}
+                          icon={Server}
+                          title={node.name}
+                          status={<ServerStatusBadge status={node.status} />}
+                        />
                       ))}
                     </CardContent>
                   </Card>
@@ -361,10 +371,7 @@ export function ClientDetailPage() {
               }}
             />
 
-            <ConnectDialog
-              client={data}
-              onOpenChange={(open) => setConnectOpen(open)}
-            />
+            <ConnectDialog client={connectOpen ? data : null} onOpenChange={setConnectOpen} />
 
             <Dialog open={deleteOpen} onOpenChange={setDeleteOpen}>
               <DialogContent>

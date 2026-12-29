@@ -13,7 +13,7 @@ function Progress({ className, value = 0, ...props }: ProgressProps) {
       aria-valuemax={100}
       aria-valuenow={Math.round(safeValue)}
       data-slot="progress"
-      className={cn("relative h-2 w-full overflow-hidden rounded-full bg-secondary", className)}
+      className={cn("relative h-2 w-full overflow-hidden rounded-full bg-card-alt", className)}
       {...props}
     >
       <div

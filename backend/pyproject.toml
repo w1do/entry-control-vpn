@@ -19,6 +19,7 @@ dependencies = [
   "httpx>=0.28,<1",
   "segno>=1.6,<2",
   "prometheus-client>=0.26,<1",
+  "mcp==2.4.1",
 ]
 
 [project.optional-dependencies]

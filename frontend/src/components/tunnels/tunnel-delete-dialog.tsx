@@ -74,7 +74,12 @@ export function TunnelDeleteDialog({ tunnel, open, onOpenChange }: TunnelDeleteD
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-xl">
         <DialogHeader>
-          <DialogTitle>Удалить туннель «{tunnel?.name ?? ""}»?</DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            <span className="flex size-9 items-center justify-center rounded-[14px] border border-border bg-card-alt text-destructive">
+              <Trash2 className="size-4.5" aria-hidden />
+            </span>
+            Удалить туннель «{tunnel?.name ?? ""}»?
+          </DialogTitle>
           <DialogDescription>
             Панель удалит DNS-запись и туннель в Cloudflare, снимет ingress-правило и остановит
             cloudflared на сервере {tunnel?.server_name ?? ""}. Если это последний туннель сервера,

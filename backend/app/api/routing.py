@@ -1,168 +1,13 @@
 from __future__ import annotations
 
-import dataclasses
-import json
-from pathlib import Path
-from typing import Any
-
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import AuthContext, get_auth, require_csrf
-from app.api.errors import ApiError
-from app.compiler import (
-    CompileError,
-    ExitOutboundSpec,
-    ExitSpec,
-    RoutingSpec,
-    SiteRuleSpec,
-    match_route,
-    validate_routing,
-)
 from app.core.db import get_session
-from app.models.routing import (
-    Client,
-    Exit,
-    RoutingProfile,
-    RoutingRevision,
-    SettingsGroup,
-    SiteRule,
-)
-from app.models.servers import ServerConfig, ServerSecret
-from app.services import routing_apply
-from app.services.jobs import create_job
-from app.services.routing_apply import group_specs
+from app.services import routing as service
 
 router = APIRouter(prefix="/api/v1/routing", tags=["routing"])
-
-def _reality_dest(value: str | None) -> str:
-    """Xray REALITY expects host:port in dest/target."""
-    host = (value or "www.microsoft.com").strip()
-    return host if ":" in host else f"{host}:443"
-
-
-INTERCONNECT_PORT = 18443
-
-
-async def _default_profile(db: AsyncSession) -> RoutingProfile:
-    profile = await db.get(RoutingProfile, 1)
-    if profile is None:
-        profile = RoutingProfile(id=1, default_exit_ids_json=[], enabled=False)
-        db.add(profile)
-        await db.commit()
-    return profile
-
-
-def _all_secrets(rows: list[ServerSecret]) -> dict[int, ServerSecret]:
-    return {row.server_id: row for row in rows}
-
-
-def _exit_specs(db_exits: list[Exit], secrets: dict[int, ServerSecret], box: Any) -> tuple[ExitSpec, ...]:
-    specs: list[ExitSpec] = []
-    for exit in db_exits:
-        if exit.kind == "node":
-            secret = secrets.get(exit.server_id or -1)
-            if secret is None or not secret.reality_public_key:
-                continue
-            interconnect_uuid = box.decrypt(secret.interconnect_uuid_enc) if secret.interconnect_uuid_enc else ""
-            outbound = ExitOutboundSpec(
-                kind="vless_reality",
-                host=exit.endpoint_host,
-                port=exit.endpoint_port,
-                uuid=interconnect_uuid,
-                public_key=secret.reality_public_key,
-                short_id=(secret.short_ids_json or [""])[0],
-                server_name=secret.real_sni,
-                fingerprint="chrome",
-                spider_x="/",
-            )
-        else:
-            credentials: dict = {}
-            if exit.secret_enc:
-                try:
-                    credentials = json.loads(box.decrypt(exit.secret_enc))
-                except ValueError:
-                    credentials = {}
-            outbound = ExitOutboundSpec(
-                kind="http" if exit.protocol == "http" else "socks5",
-                host=exit.endpoint_host,
-                port=exit.endpoint_port,
-                username=credentials.get("username"),
-                password=credentials.get("password"),
-                expected_exit_ip=exit.expected_exit_ip,
-            )
-        specs.append(
-            ExitSpec(
-                id=exit.id,
-                label=exit.label,
-                region=exit.region or "",
-                outbound=outbound,
-                enabled=exit.enabled,
-                health=exit.health,
-            )
-        )
-    return tuple(specs)
-
-
-def _site_specs(rules: list[SiteRule]) -> tuple[SiteRuleSpec, ...]:
-    return tuple(
-        SiteRuleSpec(
-            id=rule.id,
-            name=rule.name,
-            match_type=rule.match_type,
-            values=tuple(rule.values_json or ()),
-            allowed_exit_ids=tuple(rule.allowed_exit_ids),
-            group_id=rule.group_id,
-            enabled=rule.enabled,
-            position=rule.position,
-        )
-        for rule in rules
-    )
-
-
-def _routing_spec(
-    profile: RoutingProfile,
-    exits: list[Exit],
-    rules: list[SiteRule],
-    secrets: dict[int, ServerSecret],
-    box: Any,
-    groups: list[SettingsGroup] | None = None,
-    clients: list[Client] | None = None,
-) -> RoutingSpec:
-    return RoutingSpec(
-        exits=_exit_specs(exits, secrets, box),
-        default_exit_ids=tuple(profile.default_exit_ids),
-        site_rules=_site_specs(rules),
-        group_routes=group_specs(groups or [], clients or []),
-        enabled=profile.enabled,
-    )
-
-
-def _profile_issues(spec: RoutingSpec) -> list[dict[str, Any]]:
-    issues = validate_routing(spec)
-    result = [
-        {"code": issue.code, "message": issue.message, "subject": issue.subject} for issue in issues
-    ]
-    if spec.enabled and not spec.default_exit_ids:
-        result.append(
-            {
-                "code": "default_exit_missing",
-                "message": "Не выбран выход по умолчанию",
-                "subject": None,
-            }
-        )
-    if spec.enabled:
-        usable = [exit for exit in spec.exits if exit.enabled and exit.health != "down"]
-        if not usable:
-            result.append(
-                {
-                    "code": "no_healthy_exits",
-                    "message": "Нет ни одного доступного выхода",
-                    "subject": None,
-                }
-            )
-    return result
 
 
 @router.get("/profile")
@@ -171,53 +16,7 @@ async def get_profile(
     auth: AuthContext = Depends(get_auth),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
-    profile = await _default_profile(db)
-    exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
-    rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all())
-    groups = list((await db.scalars(select(SettingsGroup).order_by(SettingsGroup.id))).all())
-    clients = list((await db.scalars(select(Client).order_by(Client.id))).all())
-    secrets = _all_secrets(list((await db.scalars(select(ServerSecret))).all()))
-    box = request.app.state.secret_box
-    spec = _routing_spec(profile, exits, rules, secrets, box, groups=groups, clients=clients)
-    issues = _profile_issues(spec)
-    return {
-        "enabled": profile.enabled,
-        "default_exit_ids": list(profile.default_exit_ids),
-        "updated_at": profile.updated_at.isoformat() if profile.updated_at else None,
-        "issues": issues,
-        "ready": profile.enabled and not issues,
-        "exits": [
-            {
-                "id": exit.id,
-                "label": exit.label,
-                "region": exit.region,
-                "kind": exit.kind,
-                "enabled": exit.enabled,
-                "health": exit.health,
-            }
-            for exit in exits
-        ],
-        "sites": [
-            {
-                "id": rule.id,
-                "name": rule.name,
-                "group_id": rule.group_id,
-                "allowed_exit_ids": rule.allowed_exit_ids,
-                "enabled": rule.enabled,
-            }
-            for rule in rules
-        ],
-        "groups": [
-            {
-                "id": group.id,
-                "name": group.name,
-                "exit_ids": group.exit_ids,
-                "enabled": group.enabled,
-                "client_count": sum(1 for client in clients if client.group_id == group.id),
-            }
-            for group in groups
-        ],
-    }
+    return await service.get_profile(db, secret_box=request.app.state.secret_box)
 
 
 @router.put("/profile")
@@ -227,38 +26,9 @@ async def update_profile(
     auth: AuthContext = Depends(require_csrf),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
-    profile = await _default_profile(db)
-    exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
-    rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all())
-    groups = list((await db.scalars(select(SettingsGroup).order_by(SettingsGroup.id))).all())
-    clients = list((await db.scalars(select(Client).order_by(Client.id))).all())
-    secrets = _all_secrets(list((await db.scalars(select(ServerSecret))).all()))
-    box = request.app.state.secret_box
-    if "default_exit_ids" in payload:
-        try:
-            ids = tuple(int(value) for value in payload["default_exit_ids"])
-        except (TypeError, ValueError) as exc:
-            raise ApiError("invalid_default_exits", "default_exit_ids должны быть числами", 400) from exc
-        known = {exit.id for exit in exits}
-        unknown = [exit_id for exit_id in ids if exit_id not in known]
-        if unknown:
-            raise ApiError("unknown_exit", f"Неизвестные выходы: {unknown}", 400)
-        profile.default_exit_ids_json = list(ids)
-    if "enabled" in payload:
-        profile.enabled = bool(payload["enabled"])
-    await db.flush()
-    spec = _routing_spec(profile, exits, rules, secrets, box, groups=groups, clients=clients)
-    issues = _profile_issues(spec)
-    if profile.enabled and issues:
-        await db.rollback()
-        raise ApiError(
-            "routing_not_ready",
-            "Профиль не готов: " + "; ".join(issue["message"] for issue in issues),
-            400,
-            details={"issues": issues},
-        )
-    await db.commit()
-    return {"enabled": profile.enabled, "default_exit_ids": list(profile.default_exit_ids), "issues": issues}
+    return await service.update_profile(
+        db, payload, secret_box=request.app.state.secret_box
+    )
 
 
 @router.post("/check")
@@ -268,40 +38,12 @@ async def check_route(
     auth: AuthContext = Depends(get_auth),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
-    domain = str(payload.get("domain", "")).strip().lower()
-    if not domain:
-        raise ApiError("invalid_domain", "Укажите домен", 400)
-    client_id = payload.get("client_id")
-    client: Client | None = None
-    if client_id not in (None, "", 0):
-        try:
-            client = await db.get(Client, int(client_id))
-        except (TypeError, ValueError) as exc:
-            raise ApiError("invalid_client", "client_id должен быть числом", 400) from exc
-        if client is None:
-            raise ApiError("client_not_found", "Клиент не найден", 404)
-    profile = await _default_profile(db)
-    exits = list((await db.scalars(select(Exit).order_by(Exit.id))).all())
-    rules = list((await db.scalars(select(SiteRule).order_by(SiteRule.position, SiteRule.id))).all())
-    groups = list((await db.scalars(select(SettingsGroup).order_by(SettingsGroup.id))).all())
-    clients = list((await db.scalars(select(Client).order_by(Client.id))).all())
-    secrets = _all_secrets(list((await db.scalars(select(ServerSecret))).all()))
-    spec = _routing_spec(
-        profile, exits, rules, secrets, request.app.state.secret_box,
-        groups=groups, clients=clients,
+    return await service.check_route(
+        db,
+        payload,
+        secret_box=request.app.state.secret_box,
+        artifacts_dir=request.app.state.settings.artifacts_dir,
     )
-    artifacts = Path(request.app.state.settings.artifacts_dir)
-    geodata_kwargs: dict[str, str] = {}
-    if (artifacts / "geosite.dat").is_file():
-        geodata_kwargs["geosite_path"] = str(artifacts / "geosite.dat")
-    if (artifacts / "geoip.dat").is_file():
-        geodata_kwargs["geoip_path"] = str(artifacts / "geoip.dat")
-    decision = match_route(domain, spec, user=client.email_tag if client else None, **geodata_kwargs)
-    payload = dataclasses.asdict(decision)
-    payload["geodata"] = "exact" if geodata_kwargs else "heuristic"
-    payload["client_id"] = client.id if client else None
-    payload["client_name"] = client.name if client else None
-    return payload
 
 
 @router.post("/apply")
@@ -310,27 +52,9 @@ async def apply_routing(
     auth: AuthContext = Depends(require_csrf),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
-    try:
-        revision = await routing_apply.create_revision(db, request.app.state.secret_box)
-    except routing_apply.RoutingNotReady as exc:
-        raise ApiError(
-            "routing_not_ready",
-            "Профиль не готов к применению",
-            400,
-            details={"issues": exc.issues},
-        ) from exc
-    except CompileError as exc:
-        await db.rollback()
-        raise ApiError("compile_failed", f"Ошибка генерации конфигурации: {exc}", 400) from exc
-    job = await create_job(db, "apply", payload={"revision_id": revision.id})
-    await db.commit()
-    request.app.state.job_runner.start(job.id)
-    return {
-        "revision_id": revision.id,
-        "job_id": job.id,
-        "servers": sorted(int(server_id) for server_id in revision.config_hashes_json),
-        "hashes": revision.config_hashes_json,
-    }
+    result = await service.apply_routing(db, secret_box=request.app.state.secret_box)
+    request.app.state.job_runner.start(result["job_id"])
+    return result
 
 
 @router.get("/revisions")
@@ -338,19 +62,7 @@ async def list_revisions(
     auth: AuthContext = Depends(get_auth),
     db: AsyncSession = Depends(get_session),
 ) -> list[dict]:
-    rows = (await db.scalars(select(RoutingRevision).order_by(RoutingRevision.id.desc()))).all()
-    return [
-        {
-            "id": row.id,
-            "created_at": row.created_at.isoformat() if row.created_at else None,
-            "applied_at": row.applied_at.isoformat() if row.applied_at else None,
-            "status": row.status,
-            "error": row.error,
-            "hashes": row.config_hashes_json,
-            "profile": row.profile_json,
-        }
-        for row in rows
-    ]
+    return await service.list_revisions(db)
 
 
 @router.get("/revisions/{revision_id}")
@@ -359,19 +71,4 @@ async def get_revision(
     auth: AuthContext = Depends(get_auth),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
-    row = await db.get(RoutingRevision, revision_id)
-    if row is None:
-        raise ApiError("revision_not_found", "Ревизия не найдена", 404)
-    configs = list(
-        (await db.scalars(select(ServerConfig).where(ServerConfig.revision_id == revision_id))).all()
-    )
-    return {
-        "id": row.id,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-        "applied_at": row.applied_at.isoformat() if row.applied_at else None,
-        "status": row.status,
-        "error": row.error,
-        "hashes": row.config_hashes_json,
-        "profile": row.profile_json,
-        "configs": {str(config.server_id): config.config_json for config in configs},
-    }
+    return await service.get_revision(db, revision_id)

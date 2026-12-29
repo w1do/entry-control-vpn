@@ -7,7 +7,11 @@ import { ApiError } from "./api-error";
 import type {
   AuditEvent,
   Client,
+  ClientConnection,
   ClientStats,
+  CloudflareConnectorCommand,
+  CloudflareSettings,
+  CloudflareTunnel,
   Exit,
   Incident,
   Job,
@@ -464,6 +468,90 @@ function readMockSession(): boolean {
   }
 }
 
+function mockCloudflareSettings(): CloudflareSettings {
+  return {
+    configured: true,
+    api_token_masked: "****9f2a",
+    token_valid: true,
+    zone_id: "mock-zone",
+    zone_name: "example.com",
+    account_id: "mock-account",
+    last_checked_at: hoursAgo(1),
+    last_error: null,
+  };
+}
+
+function mockCloudflareTunnels(): CloudflareTunnel[] {
+  return [
+    {
+      id: 1,
+      name: "telegram-bot",
+      slug: "telegram-bot",
+      kind: "server",
+      config_src: "cloudflare",
+      hostname: "bot.example.com",
+      url: "https://bot.example.com",
+      server_id: 1,
+      server_name: "entry-msk-1",
+      port: 8081,
+      origin_url: "http://127.0.0.1:8081",
+      status: "active",
+      error: null,
+      connections: 2,
+      connectors: [
+        { server_id: 1, server_name: "entry-msk-1", status: "active", last_error: null },
+      ],
+      created_at: daysAgo(7),
+      updated_at: minutesAgo(12),
+    },
+    {
+      id: 2,
+      name: "openai-proxy",
+      slug: "openai-proxy",
+      kind: "server",
+      config_src: "cloudflare",
+      hostname: "ai.example.com",
+      url: "https://ai.example.com",
+      server_id: 2,
+      server_name: "exit-sg-1",
+      port: 8082,
+      origin_url: "http://127.0.0.1:8082",
+      status: "degraded",
+      error: "cloudflared не отвечает 3 мин",
+      connections: 0,
+      connectors: [
+        {
+          server_id: 2,
+          server_name: "exit-sg-1",
+          status: "active",
+          last_error: "Нет соединений с Cloudflare",
+        },
+      ],
+      created_at: daysAgo(14),
+      updated_at: minutesAgo(3),
+    },
+    {
+      id: 3,
+      name: "old-dashboard",
+      slug: "old-dashboard",
+      kind: "server",
+      config_src: "local",
+      hostname: null,
+      url: null,
+      server_id: 3,
+      server_name: "exit-us-1",
+      port: 8080,
+      origin_url: "http://127.0.0.1:8080",
+      status: "cleanup_required",
+      error: "Остался конфиг старой схемы",
+      connections: null,
+      connectors: [],
+      created_at: daysAgo(30),
+      updated_at: daysAgo(2),
+    },
+  ];
+}
+
 function writeMockSession(active: boolean): void {
   try {
     if (active) window.sessionStorage.setItem("vpn-panel-mock-session", "1");
@@ -857,6 +945,22 @@ export async function mockRequest<T>(path: string, options: RequestOptions = {})
     return me as T;
   }
 
+  if (path === "/auth/sessions" && method === "GET") {
+    requireSession();
+    const now = new Date();
+    return [
+      {
+        id: 1,
+        created_at: now.toISOString(),
+        last_seen_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 86_400_000).toISOString(),
+        ip: "127.0.0.1",
+        user_agent: navigator.userAgent,
+        current: true,
+      },
+    ] as T;
+  }
+
   if (path === "/auth/password" && method === "POST") {
     requireSession();
     const current = String(body.current_password ?? "");
@@ -873,6 +977,27 @@ export async function mockRequest<T>(path: string, options: RequestOptions = {})
   }
 
   requireSession();
+
+  if (path === "/mcp-keys" && method === "GET") {
+    return [
+      {
+        id: 1,
+        name: "CI deploy",
+        scopes: ["servers:write", "routing:write"],
+        created_at: daysAgo(14),
+        last_used_at: hoursAgo(3),
+        revoked_at: null,
+      },
+      {
+        id: 2,
+        name: "Read-only analyst",
+        scopes: ["*:read"],
+        created_at: daysAgo(30),
+        last_used_at: null,
+        revoked_at: daysAgo(7),
+      },
+    ] as T;
+  }
 
   if (path === "/servers" && method === "GET") return stateNow.servers as T;
   if (path === "/servers/preflight" && method === "POST") {
@@ -1078,6 +1203,95 @@ export async function mockRequest<T>(path: string, options: RequestOptions = {})
         .filter((site) => site.allowed_exit_ids.includes(exit.id))
         .map((site) => site.name),
     })) as T;
+  }
+  if (path === "/cloudflare-tunnels" && method === "GET") {
+    return mockCloudflareTunnels() as T;
+  }
+  if (path === "/cloudflare-tunnels/settings" && method === "GET") {
+    return mockCloudflareSettings() as T;
+  }
+  if ((match = /^\/cloudflare-tunnels\/(\d+)\/connector-command$/.exec(path)) && method === "POST") {
+    const tunnel = mockCloudflareTunnels().find((item) => item.id === Number(match![1]));
+    if (!tunnel) throw new ApiError("Туннель не найден", 404, "not_found");
+    const token = "mock-connector-token";
+    const command: CloudflareConnectorCommand = {
+      tunnel_id: tunnel.id,
+      hostname: tunnel.hostname,
+      origin_url: tunnel.origin_url,
+      token,
+      commands: {
+        docker: `docker run --rm cloudflare/cloudflared:latest tunnel --no-autoupdate run --token ${token}`,
+        docker_compose: `services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    command: tunnel --no-autoupdate run --token ${token}`,
+        linux_systemd: `sudo cloudflared service install ${token}`,
+        windows: `cloudflared.exe service install ${token}`,
+        macos: `cloudflared tunnel run --token ${token}`,
+      },
+      notes: ["Токен показывается один раз и не возвращается повторно."],
+    };
+    return command as T;
+  }
+  if ((match = /^\/clients\/(\d+)\/connection$/.exec(path)) && method === "GET") {
+    const client = getClient(Number(match[1]));
+    const requestedServerId = Number(query.server_id ?? 0);
+    const entry =
+      stateNow.servers.find(
+        (server) => server.id === requestedServerId && roleMatches(server, "entry"),
+      ) ?? stateNow.servers.find((server) => roleMatches(server, "entry"));
+    if (!entry) throw new ApiError("Нет entry-узла", 409, "entry_unavailable");
+    const link = buildVlessLink(client, entry.id);
+    const connection: ClientConnection = {
+      server_id: entry.id,
+      server_name: entry.name,
+      host: entry.host,
+      preferred_variant: "tcp-vision",
+      effective_variant: "tcp-vision",
+      effective_port: 443,
+      variants: [
+        {
+          id: "tcp-vision",
+          label: "TCP + Vision",
+          description: "Классический транспорт VLESS",
+          type: "tcp",
+          port: 443,
+          flow: "xtls-rprx-vision",
+          url: link,
+          healthy: true,
+          delay_ms: 42,
+          checked_at: minutesAgo(1),
+          recommended: true,
+          preferred: true,
+        },
+        {
+          id: "xhttp",
+          label: "XHTTP",
+          description: "Маскировка под HTTP-трафик",
+          type: "xhttp",
+          port: 8443,
+          flow: null,
+          url: link,
+          healthy: true,
+          delay_ms: 58,
+          checked_at: minutesAgo(1),
+        },
+      ],
+      default_exits: stateNow.profile.default_exit_ids
+        .map((id) => stateNow.exits.find((exit) => exit.id === id))
+        .filter((exit): exit is Exit => Boolean(exit))
+        .map((exit) => ({
+          id: exit.id,
+          label: exit.label,
+          region: exit.region,
+          health: exit.health,
+        })),
+      group: null,
+      smart: {
+        subscription_url: `${window.location.origin}/sub/${client.sub_token ?? "mock-sub-token"}`,
+      },
+    };
+    return connection as T;
   }
   if (path === "/exits" && method === "POST") {
     const label = String(body.label ?? "").trim();

@@ -16,7 +16,6 @@ interface AllowlistPickerProps {
   warningText?: string;
 }
 
-/** Упорядоченный multi-select выходов: порядок = приоритет балансировщика. */
 export function AllowlistPicker({
   exits,
   value,
@@ -56,12 +55,12 @@ export function AllowlistPicker({
         </AlertDescription>
       </Alert>
 
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="rounded-lg border">
-          <div className="border-b px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+      <div className="grid gap-4 sm:grid-cols-2">
+        <div className="rounded-card border border-border bg-card">
+          <div className="border-b border-border px-4 py-3 text-[12.5px] font-medium uppercase tracking-wide text-muted-foreground">
             Все выходы
           </div>
-          <ul className="max-h-64 overflow-y-auto p-2">
+          <ul className="max-h-72 overflow-y-auto p-2.5">
             {exits.length === 0 ? (
               <li className="px-2 py-3 text-sm text-muted-foreground">
                 Нет доступных выходов. Добавьте exit-узел или внешний прокси.
@@ -74,7 +73,7 @@ export function AllowlistPicker({
                   <li key={exit.id}>
                     <label
                       className={cn(
-                        "flex cursor-pointer items-center gap-3 rounded-md px-2 py-2 text-sm transition-colors hover:bg-accent",
+                        "flex cursor-pointer items-center gap-3 rounded-[14px] px-3 py-2.5 text-sm transition-colors hover:bg-accent",
                         disabled && "cursor-not-allowed opacity-60",
                       )}
                     >
@@ -85,11 +84,11 @@ export function AllowlistPicker({
                         aria-label={`Разрешить выход ${exit.label}`}
                       />
                       <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2">
+                        <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                           <span className="font-medium">{exit.label}</span>
                           <ExitHealthBadge health={exit.health} />
                         </span>
-                        <span className="block text-xs text-muted-foreground">
+                        <span className="mt-0.5 block text-[12.5px] leading-snug text-muted-foreground">
                           {regionLabel(exit.region)} · {exit.endpoint_host}:{exit.endpoint_port}
                         </span>
                       </span>
@@ -106,27 +105,27 @@ export function AllowlistPicker({
           </ul>
         </div>
 
-        <div className="rounded-lg border">
-          <div className="border-b px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        <div className="rounded-card border border-border bg-card">
+          <div className="border-b border-border px-4 py-3 text-[12.5px] font-medium uppercase tracking-wide text-muted-foreground">
             Порядок выбора ({selected.length})
           </div>
           {selected.length === 0 ? (
-            <p className="px-3 py-4 text-sm text-muted-foreground">
+            <p className="px-4 py-4 text-sm text-muted-foreground">
               Ни один выход не разрешён — правило будет блокировать трафик.
             </p>
           ) : (
-            <ol className="space-y-1 p-2">
+            <ol className="space-y-2 p-2.5">
               {selected.map((exit, index) => (
                 <li
                   key={exit.id}
-                  className="flex items-center gap-2 rounded-md border bg-background px-2 py-1.5"
+                  className="flex items-center gap-2 rounded-[14px] border border-border bg-card-alt px-3 py-2.5"
                 >
-                  <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary">
+                  <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[12px] font-semibold text-primary">
                     {index + 1}
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm font-medium">{exit.label}</span>
-                    <span className="block text-xs text-muted-foreground">
+                    <span className="block text-[12.5px] text-muted-foreground">
                       {regionLabel(exit.region)}
                     </span>
                   </span>
@@ -134,34 +133,34 @@ export function AllowlistPicker({
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="size-6"
+                    className="size-8"
                     disabled={disabled || index === 0}
                     onClick={() => move(exit.id, -1)}
                     aria-label={`Выше: ${exit.label}`}
                   >
-                    <ArrowUp className="size-3.5" />
+                    <ArrowUp className="size-4" />
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="size-6"
+                    className="size-8"
                     disabled={disabled || index === selected.length - 1}
                     onClick={() => move(exit.id, 1)}
                     aria-label={`Ниже: ${exit.label}`}
                   >
-                    <ArrowDown className="size-3.5" />
+                    <ArrowDown className="size-4" />
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    className="size-6 text-muted-foreground hover:text-destructive"
+                    className="size-8 text-muted-foreground hover:text-destructive"
                     disabled={disabled}
                     onClick={() => toggle(exit.id)}
                     aria-label={`Убрать: ${exit.label}`}
                   >
-                    <X className="size-3.5" />
+                    <X className="size-4" />
                   </Button>
                 </li>
               ))}

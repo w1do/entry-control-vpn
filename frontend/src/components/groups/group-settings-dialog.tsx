@@ -264,7 +264,9 @@ export function GroupSettingsDialog({ group, open, onOpenChange, servers, exits,
         <DialogContent className="max-h-[94vh] max-w-4xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
-              <Settings2 className="size-5 text-muted-foreground" />
+              <span className="flex size-9 items-center justify-center rounded-[14px] border border-border bg-card-alt text-muted-foreground">
+                <Settings2 className="size-4.5" aria-hidden />
+              </span>
               Настройки группы «{group.name}»
             </DialogTitle>
             <DialogDescription>
@@ -273,7 +275,7 @@ export function GroupSettingsDialog({ group, open, onOpenChange, servers, exits,
           </DialogHeader>
 
           <Tabs value={tab} onValueChange={setTab}>
-            <TabsList className="grid w-full grid-cols-4">
+            <TabsList className="flex w-full">
               <TabsTrigger value="general">Основное</TabsTrigger>
               <TabsTrigger value="route">Маршрут</TabsTrigger>
               <TabsTrigger value="sites">Сайты</TabsTrigger>
@@ -303,7 +305,7 @@ export function GroupSettingsDialog({ group, open, onOpenChange, servers, exits,
                 <FormField label="Описание" htmlFor="gs-description">
                   <Textarea id="gs-description" rows={2} value={description} onChange={(event) => setDescription(event.target.value)} />
                 </FormField>
-                <div className="flex items-center justify-between rounded-lg border p-3">
+                <div className="flex items-center justify-between gap-3 rounded-[14px] border border-border bg-card-alt p-4">
                   <div>
                     <p className="text-sm font-medium">Группа включена</p>
                     <p className="text-xs text-muted-foreground">Выключенная группа не участвует в маршрутизации</p>
@@ -315,11 +317,11 @@ export function GroupSettingsDialog({ group, open, onOpenChange, servers, exits,
               <TabsContent value="route" className="space-y-4 pt-3">
                 <div className="space-y-2">
                   <p className="text-sm font-medium">Серверы группы</p>
-                  <div className="max-h-56 overflow-y-auto rounded-lg border">
+                  <div className="max-h-56 overflow-y-auto rounded-[14px] border border-border bg-card-alt/60">
                     {servers.map((server) => {
                       const checked = serverIds.includes(server.id);
                       return (
-                        <label key={server.id} className="flex cursor-pointer items-center gap-3 border-b px-3 py-2 text-sm last:border-b-0 hover:bg-accent">
+                        <label key={server.id} className="flex cursor-pointer items-center gap-3 border-b border-border px-3 py-2 text-sm last:border-b-0 hover:bg-accent">
                           <Checkbox checked={checked} onCheckedChange={() => toggleServer(server.id)} />
                           <span className="min-w-0 flex-1">
                             <span className="block truncate font-medium">{server.name}</span>
@@ -347,11 +349,11 @@ export function GroupSettingsDialog({ group, open, onOpenChange, servers, exits,
 
               <TabsContent value="clients" className="space-y-3 pt-3">
                 <p className="text-sm text-muted-foreground">Клиенты группы используют её правила сайтов, выходы и entry. Один клиент — одна группа.</p>
-                <div className="max-h-72 overflow-y-auto rounded-lg border">
+                <div className="max-h-72 overflow-y-auto rounded-[14px] border border-border bg-card-alt/60">
                   {clients.length === 0 ? <p className="px-3 py-4 text-sm text-muted-foreground">Клиентов пока нет.</p> : clients.map((client) => {
                     const checked = clientIds.includes(client.id);
                     return (
-                      <label key={client.id} className="flex cursor-pointer items-center gap-3 border-b px-3 py-2 text-sm last:border-b-0 hover:bg-accent">
+                      <label key={client.id} className="flex cursor-pointer items-center gap-3 border-b border-border px-3 py-2 text-sm last:border-b-0 hover:bg-accent">
                         <Checkbox checked={checked} onCheckedChange={() => setClientIds((current) => checked ? current.filter((id) => id !== client.id) : [...current, client.id])} />
                         <span className="min-w-0 flex-1">
                           <span className="block truncate font-medium">{client.name}</span>
@@ -387,11 +389,11 @@ export function GroupSettingsDialog({ group, open, onOpenChange, servers, exits,
               ) : siteRules.isError ? (
                 <Alert variant="destructive"><CircleAlert aria-hidden /><AlertDescription>{errorMessage(siteRules.error)}</AlertDescription></Alert>
               ) : (siteRules.data ?? []).length === 0 ? (
-                <div className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">У группы пока нет своих правил сайтов. Добавь, например, Anthropic или OpenAI.</div>
+                <div className="rounded-[14px] border border-dashed border-border bg-card-alt/60 p-6 text-center text-sm text-muted-foreground">У группы пока нет своих правил сайтов. Добавь, например, Anthropic или OpenAI.</div>
               ) : (
                 <div className="space-y-2">
                   {(siteRules.data ?? []).map((rule) => (
-                    <div key={rule.id} className="flex flex-wrap items-start gap-3 rounded-lg border p-3">
+                    <div key={rule.id} className="flex flex-wrap items-start gap-3 rounded-[14px] border border-border bg-card-alt/60 p-4">
                       <Globe2 className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">

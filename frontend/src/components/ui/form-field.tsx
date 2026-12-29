@@ -14,7 +14,7 @@ interface FormFieldProps {
 
 function FormField({ label, htmlFor, hint, error, required, className, children }: FormFieldProps) {
   return (
-    <div className={cn("space-y-1.5", className)}>
+    <div className={cn("space-y-2", className)}>
       <Label htmlFor={htmlFor}>
         {label}
         {required ? <span className="ml-0.5 text-destructive">*</span> : null}

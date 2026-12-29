@@ -21,6 +21,8 @@ from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.errors import ApiError
+from app.core.config import Settings
 from app.core.timeutils import utcnow
 from app.models.auth import AuthSession, User
 from app.models.ops import Job, JobEvent, MetricsBucket
@@ -41,6 +43,45 @@ MIN_PASSPHRASE_LEN = 8
 
 class BackupError(ValueError):
     """Invalid backup file or passphrase."""
+
+
+def backup_config(settings: Settings) -> dict[str, Any]:
+    return {"configured": bool(settings.backup_passphrase), "min_length": MIN_PASSPHRASE_LEN}
+
+
+def require_passphrase(settings: Settings) -> str:
+    value = settings.backup_passphrase
+    if not value:
+        raise ApiError(
+            "backup_not_configured",
+            "Задайте BACKUP_PASSPHRASE в окружении панели, чтобы использовать backup",
+            409,
+        )
+    return value
+
+
+async def export_payload(db: AsyncSession, secret_box: Any, settings: Settings) -> dict[str, Any]:
+    return await export_backup(
+        db,
+        secret_box,
+        require_passphrase(settings),
+        app_version=settings.version,
+    )
+
+
+async def import_payload(
+    db: AsyncSession, secret_box: Any, settings: Settings, payload: dict[str, Any]
+) -> dict[str, Any]:
+    try:
+        return await restore_backup(
+            db,
+            secret_box,
+            require_passphrase(settings),
+            payload,
+            app_version=settings.version,
+        )
+    except BackupError as exc:
+        raise ApiError("invalid_backup", str(exc), 400) from exc
 
 
 def _canonical(value: Any) -> bytes:

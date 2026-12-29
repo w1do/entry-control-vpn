@@ -90,7 +90,9 @@ export function CloudflareSettingsDialog({ open, onOpenChange }: CloudflareSetti
       <DialogContent className="max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <KeyRound className="size-5 text-muted-foreground" />
+            <span className="flex size-9 items-center justify-center rounded-[14px] border border-border bg-card-alt text-muted-foreground">
+              <KeyRound className="size-4.5" aria-hidden />
+            </span>
             Cloudflare API-токен
           </DialogTitle>
           <DialogDescription>
@@ -109,7 +111,7 @@ export function CloudflareSettingsDialog({ open, onOpenChange }: CloudflareSetti
             </Alert>
           ) : null}
 
-          <div className="space-y-2 rounded-lg border bg-muted/30 p-3 text-sm">
+          <div className="space-y-2 rounded-card border border-border bg-card-alt p-4 text-sm">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant={configured ? "success" : "muted"}>
                 {configured ? "Токен сохранён" : "Токен не задан"}

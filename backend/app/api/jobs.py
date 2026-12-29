@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.deps import AuthContext, get_auth
-from app.api.errors import ApiError
 from app.core.db import get_session, get_session_factory
-from app.models.ops import Job, JobEvent
-from app.services.jobs import event_to_dict, job_to_dict, stream_job_events
+from app.services.jobs import get_job_detail, stream_job_events
+from app.services.jobs import list_jobs as list_jobs_service
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
 
@@ -21,11 +19,8 @@ async def list_jobs(
     auth: AuthContext = Depends(get_auth),
     db: AsyncSession = Depends(get_session),
 ) -> list[dict]:
-    stmt = select(Job).order_by(Job.id.desc()).limit(limit)
-    if server_id is not None:
-        stmt = stmt.where(Job.server_id == server_id)
-    rows = (await db.scalars(stmt)).all()
-    return [job_to_dict(job) for job in rows]
+    items, _ = await list_jobs_service(db, server_id=server_id, limit=limit)
+    return items
 
 
 @router.get("/{job_id}")
@@ -34,17 +29,7 @@ async def get_job(
     auth: AuthContext = Depends(get_auth),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
-    job = await db.get(Job, job_id)
-    if job is None:
-        raise ApiError("job_not_found", "Задача не найдена", 404)
-    payload = job_to_dict(job)
-    events = (
-        await db.scalars(
-            select(JobEvent).where(JobEvent.job_id == job_id).order_by(JobEvent.seq)
-        )
-    ).all()
-    payload["events"] = [event_to_dict(event) for event in events]
-    return payload
+    return await get_job_detail(db, job_id)
 
 
 @router.get("/{job_id}/stream")

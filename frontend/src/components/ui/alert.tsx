@@ -3,11 +3,11 @@ import type * as React from "react";
 import { cn } from "@/lib/utils";
 
 const alertVariants = cva(
-  "relative flex w-full items-start gap-3 rounded-lg border px-4 py-3 text-sm [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0",
+  "relative grid w-full grid-cols-[auto_minmax(0,1fr)] items-start gap-y-1 rounded-card border px-4 py-3.5 text-sm [&>svg]:mt-0.5 [&>svg]:size-4 [&>svg]:shrink-0 [&>*:not(svg)]:col-start-2 has-[>svg]:gap-x-3",
   {
     variants: {
       variant: {
-        info: "border-border bg-muted/60 text-foreground",
+        info: "border-border bg-card-alt text-foreground",
         warning: "border-warning/40 bg-warning/10 text-foreground",
         destructive: "border-destructive/40 bg-destructive/10 text-foreground",
         success: "border-success/40 bg-success/10 text-foreground",
@@ -26,7 +26,7 @@ function Alert({ className, variant, ...props }: AlertProps) {
 }
 
 function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
-  return <div className={cn("font-medium", className)} {...props} />;
+  return <div className={cn("font-semibold", className)} {...props} />;
 }
 
 function AlertDescription({ className, ...props }: React.ComponentProps<"div">) {

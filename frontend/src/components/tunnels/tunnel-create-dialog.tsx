@@ -220,7 +220,9 @@ export function TunnelCreateDialog({
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <CloudUpload className="size-5 text-muted-foreground" />
+            <span className="flex size-9 items-center justify-center rounded-[14px] border border-border bg-card-alt text-muted-foreground">
+              <CloudUpload className="size-4.5" aria-hidden />
+            </span>
             Новый туннель
           </DialogTitle>
           <DialogDescription>
@@ -241,11 +243,19 @@ export function TunnelCreateDialog({
                 setOriginError(null);
               }}
             >
-              <TabsList className="grid w-full grid-cols-2">
-                <TabsTrigger value="server" disabled={creating}>
+              <TabsList className="grid h-auto w-full grid-cols-2 gap-1">
+                <TabsTrigger
+                  value="server"
+                  disabled={creating}
+                  className="h-auto whitespace-normal px-2 py-2 text-center text-xs leading-tight sm:px-3.5 sm:py-1.5 sm:text-sm"
+                >
                   На сервере панели
                 </TabsTrigger>
-                <TabsTrigger value="external" disabled={creating}>
+                <TabsTrigger
+                  value="external"
+                  disabled={creating}
+                  className="h-auto whitespace-normal px-2 py-2 text-center text-xs leading-tight sm:px-3.5 sm:py-1.5 sm:text-sm"
+                >
                   На моём компьютере или другой машине
                 </TabsTrigger>
               </TabsList>
@@ -355,7 +365,7 @@ export function TunnelCreateDialog({
               ) : null}
 
               {ports.data && ports.data.ports.length > 0 ? (
-                <div className="max-h-56 overflow-y-auto rounded-lg border">
+                <div className="max-h-56 overflow-y-auto rounded-[14px] border border-border bg-card-alt">
                   {ports.data.ports.map((item) => {
                     const selected = port === String(item.port);
                     return (
@@ -501,7 +511,7 @@ export function TunnelCreateDialog({
           ) : null}
 
           {createdUrl ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-success/40 bg-success/10 p-3 text-sm">
+            <div className="flex flex-wrap items-center gap-2 rounded-[14px] border border-success/40 bg-success/10 p-4 text-sm">
               <span className="font-medium">Адрес:</span>
               <a
                 href={createdUrl}

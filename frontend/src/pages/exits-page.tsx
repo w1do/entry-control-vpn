@@ -7,7 +7,7 @@ import {
   Loader2,
   Pencil,
   Plus,
-  Power,
+  Search,
   Trash2,
   TriangleAlert,
   Waypoints,
@@ -15,6 +15,9 @@ import {
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { JobDialog } from "@/components/common/job-dialog";
 import { QueryState } from "@/components/common/query-state";
+import { ListPage } from "@/components/domain/list-page";
+import { ListRow } from "@/components/domain/list-row";
+import { ReminderCard, type ReminderItem } from "@/components/domain/reminder-card";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,7 +31,6 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import {
   Dialog,
   DialogContent,
@@ -57,17 +59,9 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
 import { ExitHealthBadge } from "@/components/ui/status-badge";
 import { api } from "@/lib/api";
-import { errorMessage } from "@/lib/api-error";
+import { errorCode, errorMessage } from "@/lib/api-error";
 import type { Exit, ExitCreateRequest, ExitProtocol, SettingsGroup } from "@/lib/api-types";
 import { exitsQuery, groupsQuery, queryKeys, serversQuery, sitesQuery } from "@/lib/queries";
 import { useToast } from "@/lib/toast";
@@ -84,6 +78,16 @@ import {
 } from "@/lib/utils";
 
 const REGIONS = ["US", "SG", "NL", "DE", "FI", "TR", "KZ", "JP", "GB", "FR", "AE", "SE", "CH", "CA", "PL", "OTHER"];
+
+type HealthFilter = "all" | "up" | "down" | "unknown" | "disabled";
+
+const HEALTH_FILTERS: { value: HealthFilter; label: string }[] = [
+  { value: "all", label: "Все выходы" },
+  { value: "up", label: "Доступны" },
+  { value: "down", label: "Недоступны" },
+  { value: "unknown", label: "Не проверены" },
+  { value: "disabled", label: "Отключены" },
+];
 
 interface ExitFormState {
   kind: "node" | "external";
@@ -175,14 +179,11 @@ function ExitDialog({ open, onOpenChange, exit, onSaved }: ExitDialogProps) {
     mutationFn: () => {
       const budget = form.budgetGb.trim() ? humanFileSizeInputToBytes(form.budgetGb) : null;
       if (exit) {
-        // PATCH /exits/{id} поддерживает enabled, region, expected_exit_ip и bandwidth_budget_bytes.
         return api.exits.update(exit.id, {
           enabled: form.enabled,
           region: form.region,
           expected_exit_ip: form.expectedExitIp.trim() || undefined,
           bandwidth_budget_bytes: budget,
-          // Для external PATCH принимает label/endpoint_host/endpoint_port/protocol и креды;
-          // для node эти поля backend игнорирует.
           ...(form.kind === "external"
             ? {
                 label: form.label.trim(),
@@ -249,7 +250,12 @@ function ExitDialog({ open, onOpenChange, exit, onSaved }: ExitDialogProps) {
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl">
         <DialogHeader>
-          <DialogTitle>{exit ? `Выход «${exit.label}»` : "Новый выход"}</DialogTitle>
+          <DialogTitle className="flex items-center gap-2">
+            <span className="flex size-9 items-center justify-center rounded-[14px] border border-border bg-card-alt text-muted-foreground">
+              <Waypoints className="size-4.5" aria-hidden />
+            </span>
+            {exit ? `Выход «${exit.label}»` : "Новый выход"}
+          </DialogTitle>
           <DialogDescription>
             Exit-узел или внешний резидентский прокси. Сайты с allowlist будут ходить только через
             выбранные выходы; при их недоступности — block.
@@ -270,10 +276,10 @@ function ExitDialog({ open, onOpenChange, exit, onSaved }: ExitDialogProps) {
                   type="button"
                   onClick={() => update({ kind: option.value })}
                   className={cn(
-                    "rounded-lg border p-3 text-left transition-colors",
+                    "rounded-[14px] border p-4 text-left transition-colors",
                     form.kind === option.value
-                      ? "border-primary bg-primary/5 ring-1 ring-primary"
-                      : "hover:bg-accent",
+                      ? "border-primary bg-primary/10 ring-1 ring-primary"
+                      : "border-border bg-card-alt/60 hover:bg-accent",
                   )}
                 >
                   <p className="text-sm font-medium">{option.label}</p>
@@ -435,7 +441,7 @@ function ExitDialog({ open, onOpenChange, exit, onSaved }: ExitDialogProps) {
             />
           </FormField>
 
-          <div className="flex items-center justify-between rounded-lg border p-3">
+          <div className="flex items-center justify-between gap-3 rounded-[14px] border border-border bg-card-alt p-4">
             <div>
               <p className="text-sm font-medium">Выход включён</p>
               <p className="text-xs text-muted-foreground">Отключённый выход сразу исключается из конфигурации</p>
@@ -476,28 +482,24 @@ export function ExitsPage() {
   const exits = useQuery(exitsQuery);
   const groups = useQuery(groupsQuery);
   const sites = useQuery(sitesQuery);
+  const [query, setQuery] = useState("");
+  const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<Exit | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteExitState | null>(null);
   const [toggleTarget, setToggleTarget] = useState<Exit | null>(null);
   const [job, setJob] = useState<{ id: number; title: string } | null>(null);
 
-  const exitById = useMemo(() => {
-    const map = new Map<number, Exit>();
-    for (const exit of exits.data ?? []) map.set(exit.id, exit);
-    return map;
-  }, [exits.data]);
+  const allExits = exits.data ?? [];
 
   const affectedRules = (exitId: number) =>
     (sites.data ?? []).filter((rule) => rule.allowed_exit_ids.includes(exitId));
 
-  /** Имена правил, где выход разрешён: backend отдаёт used_by_sites, иначе считаем по /sites. */
   const inUseNames = (exit: Exit): string[] =>
     exit.used_by_sites && exit.used_by_sites.length > 0
       ? exit.used_by_sites
       : affectedRules(exit.id).map((rule) => rule.name);
 
-  /** Папки групп, в цепочку которых входит выход. */
   const groupNames = (exit: Exit): string[] => {
     if (exit.used_by_groups && exit.used_by_groups.length > 0) return exit.used_by_groups;
     return (groups.data ?? [])
@@ -520,7 +522,16 @@ export function ExitsPage() {
       setDeleteTarget(null);
       invalidate();
     },
-    onError: (mutationError) => toastError("Не удалось удалить выход", errorMessage(mutationError)),
+    onError: (mutationError) => {
+      if (errorCode(mutationError) === "exit_in_use") {
+        toastError(
+          "Выход используется",
+          `${errorMessage(mutationError)}. Сначала уберите его из правил сайтов и групп.`,
+        );
+      } else {
+        toastError("Не удалось удалить выход", errorMessage(mutationError));
+      }
+    },
   });
 
   const toggle = useMutation({
@@ -552,133 +563,291 @@ export function ExitsPage() {
     onError: (mutationError) => toastError("Не удалось проверить выход", errorMessage(mutationError)),
   });
 
-  /** Папки групп + «Без группы»: один и тот же выход может быть только в одной папке. */
+  const filteredExits = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return allExits.filter((exit) => {
+      if (healthFilter === "disabled") {
+        if (exit.enabled) return false;
+      } else if (healthFilter !== "all" && exit.health !== healthFilter) {
+        return false;
+      }
+      if (!term) return true;
+      const haystack = [
+        exit.label,
+        exit.server_name ?? "",
+        exit.region,
+        exit.endpoint_host,
+        String(exit.endpoint_port),
+        exitProtocolLabel(exit.protocol),
+        ...(exit.used_by_sites ?? []),
+        ...(exit.used_by_groups ?? []),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(term);
+    });
+  }, [allExits, query, healthFilter]);
+
+  const filtersActive = query.trim() !== "" || healthFilter !== "all";
+
+  const resetFilters = () => {
+    setQuery("");
+    setHealthFilter("all");
+  };
+
+  const showByHealth = (filter: HealthFilter) => {
+    setQuery("");
+    setHealthFilter(filter);
+  };
+
   const sections = useMemo(() => {
+    const filteredById = new Map<number, Exit>();
+    for (const exit of filteredExits) filteredById.set(exit.id, exit);
     const groupedIds = new Set<number>();
     const result: Array<{ key: string; group: SettingsGroup | null; items: Exit[] }> = [];
     for (const group of groups.data ?? []) {
       const items = group.exit_ids
-        .map((exitId) => exitById.get(exitId))
+        .map((exitId) => filteredById.get(exitId))
         .filter((exit): exit is Exit => Boolean(exit));
-      for (const exit of items) groupedIds.add(exit.id);
+      for (const exitId of group.exit_ids) groupedIds.add(exitId);
       if (items.length > 0) result.push({ key: `group-${group.id}`, group, items });
     }
-    const ungrouped = (exits.data ?? []).filter((exit) => !groupedIds.has(exit.id));
+    const ungrouped = filteredExits.filter((exit) => !groupedIds.has(exit.id));
     if (ungrouped.length > 0 || result.length === 0) {
       result.push({ key: "ungrouped", group: null, items: ungrouped });
     }
     return result;
-  }, [exits.data, exitById, groups.data]);
+  }, [filteredExits, groups.data]);
 
-  function renderExitRow(exit: Exit) {
+  const downExits = allExits.filter((exit) => exit.health === "down");
+  const unknownExits = allExits.filter((exit) => exit.health === "unknown");
+  const disabledExits = allExits.filter((exit) => !exit.enabled);
+
+  const reminderItems = (list: Exit[], tone: ReminderItem["tone"]): ReminderItem[] =>
+    list.map((exit) => ({
+      id: exit.id,
+      title: exit.label,
+      meta: `${regionLabel(exit.region)} · ${exit.endpoint_host}:${exit.endpoint_port}`,
+      tone,
+    }));
+
+  const renderExitRow = (exit: Exit) => {
     const rules = affectedRules(exit.id);
+    const groupsForExit = groupNames(exit);
     const budget = exit.bandwidth_budget_bytes ?? null;
     const used = exit.used_bytes ?? 0;
+    const usageLabel = [...inUseNames(exit), ...groupsForExit].join(", ");
+
     return (
-      <TableRow key={exit.id}>
-        <TableCell>
-          <div className="font-medium">{exit.label}</div>
-          <div className="text-xs text-muted-foreground">
-            {exit.server_name ? `${exit.server_name} · ` : ""}
-            {regionLabel(exit.region)}
-          </div>
-        </TableCell>
-        <TableCell>
-          <div className="text-sm">
-            {exit.kind === "node" ? "Exit-узел" : "Внешний прокси"}
-          </div>
-          <div className="text-xs text-muted-foreground">
-            {exitProtocolLabel(exit.protocol)}
-          </div>
-        </TableCell>
-        <TableCell className="font-mono text-xs">
-          {exit.endpoint_host}:{exit.endpoint_port}
-        </TableCell>
-        <TableCell>
-          <div className="space-y-1">
-            <ExitHealthBadge health={exit.health} />
-            <div className="text-xs text-muted-foreground">
-              {exit.last_check_at ? formatRelative(exit.last_check_at) : "не проверялся"}
-              {exit.last_delay_ms ? ` · ${exit.last_delay_ms} мс` : ""}
-            </div>
-          </div>
-        </TableCell>
-        <TableCell>
-          {budget ? (
-            <div className="w-36 space-y-1">
-              <div className="flex justify-between text-xs text-muted-foreground">
+      <ListRow
+        key={exit.id}
+        leading={
+          <Waypoints
+            className={cn(
+              "size-4.5",
+              exit.health === "down"
+                ? "text-destructive"
+                : exit.health === "unknown"
+                  ? "text-muted-foreground"
+                  : undefined,
+            )}
+            aria-hidden
+          />
+        }
+        className={cn(!exit.enabled && "opacity-80")}
+        title={
+          <>
+            {exit.label}
+            {!exit.enabled ? (
+              <Badge variant="muted" className="ml-2 align-middle font-normal">
+                Отключён
+              </Badge>
+            ) : null}
+          </>
+        }
+        subtitle={`${exit.server_name ? `${exit.server_name} · ` : ""}${regionLabel(exit.region)} · ${exitProtocolLabel(exit.protocol)} · ${exit.endpoint_host}:${exit.endpoint_port}`}
+        type={exit.kind === "node" ? "Exit-узел" : "Внешний прокси"}
+        period={
+          budget ? (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2 text-[12.5px]">
                 <span>{formatBytes(used)}</span>
                 <span>{formatPercent(percent(used, budget))}</span>
               </div>
               <Progress value={percent(used, budget)} />
-              <p className="text-[11px] text-muted-foreground">бюджет {formatBytes(budget)}</p>
+              <p className="text-[12.5px] text-muted-foreground">бюджет {formatBytes(budget)}</p>
             </div>
           ) : (
-            <span className="text-sm">{formatBytes(used)}</span>
-          )}
-        </TableCell>
-        <TableCell>
-          <Switch
-            checked={exit.enabled}
-            onCheckedChange={(checked) => {
-              if (!checked && (rules.length > 0 || groupNames(exit).length > 0)) setToggleTarget(exit);
-              else toggle.mutate({ exit, enabled: checked });
-            }}
-            disabled={toggle.isPending}
-            aria-label={`Включить выход ${exit.label}`}
-          />
-        </TableCell>
-        <TableCell>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label={`Действия для ${exit.label}`}>
-                <Ellipsis className="size-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuItem onClick={() => check.mutate(exit)}>
-                <HeartPulse className="size-4" />
-                Проверить сейчас
-              </DropdownMenuItem>
-              <DropdownMenuItem
-                onClick={() => {
-                  setEditing(exit);
-                  setDialogOpen(true);
-                }}
-              >
-                <Pencil className="size-4" />
-                Изменить
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem destructive onClick={() => setDeleteTarget({ exit })}>
-                <Trash2 className="size-4" />
-                Удалить
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </TableCell>
-      </TableRow>
-    );
-  }
-
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Выходы"
-        description="Реестр exit-узлов и внешних прокси. Сайты с allowlist ходят только через разрешённые выходы."
-        actions={
-          <Button
-            onClick={() => {
-              setEditing(null);
-              setDialogOpen(true);
-            }}
-          >
-            <Plus />
-            Добавить выход
-          </Button>
+            <span>{formatBytes(used)}</span>
+          )
+        }
+        status={
+          <div className="flex flex-col items-end gap-1.5">
+            <ExitHealthBadge health={exit.health} />
+            <span className="text-[12.5px] leading-snug text-muted-foreground">
+              {exit.last_check_at ? formatRelative(exit.last_check_at) : "не проверялся"}
+              {exit.last_delay_ms ? ` · ${exit.last_delay_ms} мс` : ""}
+            </span>
+            {usageLabel ? (
+              <span className="max-w-56 text-[12.5px] leading-snug text-muted-foreground">
+                используется: {usageLabel}
+              </span>
+            ) : null}
+          </div>
+        }
+        menu={
+          <div className="flex items-center gap-2.5">
+            <Switch
+              checked={exit.enabled}
+              onCheckedChange={(checked) => {
+                if (!checked && (rules.length > 0 || groupsForExit.length > 0)) setToggleTarget(exit);
+                else toggle.mutate({ exit, enabled: checked });
+              }}
+              disabled={toggle.isPending}
+              aria-label={`Включить выход ${exit.label}`}
+            />
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon" className="size-9" aria-label={`Действия для ${exit.label}`}>
+                  <Ellipsis className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => check.mutate(exit)}>
+                  <HeartPulse className="size-4" />
+                  Проверить сейчас
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onClick={() => {
+                    setEditing(exit);
+                    setDialogOpen(true);
+                  }}
+                >
+                  <Pencil className="size-4" />
+                  Изменить
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem destructive onClick={() => setDeleteTarget({ exit })}>
+                  <Trash2 className="size-4" />
+                  Удалить
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         }
       />
+    );
+  };
 
+  const header = (
+    <PageHeader
+      title="Выходы"
+      description="Реестр exit-узлов и внешних прокси. Сайты с allowlist ходят только через разрешённые выходы."
+      count={filteredExits.length}
+      actions={
+        <Button
+          onClick={() => {
+            setEditing(null);
+            setDialogOpen(true);
+          }}
+        >
+          <Plus />
+          Добавить выход
+        </Button>
+      }
+      search={
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
+          />
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Поиск по метке, серверу или адресу"
+            aria-label="Поиск выходов"
+            className="pl-9"
+          />
+        </div>
+      }
+      filter={
+        <Select value={healthFilter} onValueChange={(value) => setHealthFilter(value as HealthFilter)}>
+          <SelectTrigger className="w-full sm:w-48" aria-label="Фильтр по состоянию выхода">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {HEALTH_FILTERS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      }
+    />
+  );
+
+  const aside = (
+    <>
+      <ReminderCard
+        title="Недоступные выходы"
+        count={downExits.length}
+        icon={CircleAlert}
+        tone="destructive"
+        items={reminderItems(downExits, "destructive")}
+        loading={exits.isLoading}
+        emptyText="Все выходы отвечают"
+        action={
+          <button
+            type="button"
+            className="text-[13px] font-medium text-primary hover:underline"
+            onClick={() => showByHealth("down")}
+          >
+            Показать в списке
+          </button>
+        }
+      />
+      <ReminderCard
+        title="Не проверялись"
+        count={unknownExits.length}
+        icon={TriangleAlert}
+        tone="warning"
+        items={reminderItems(unknownExits, "warning")}
+        loading={exits.isLoading}
+        emptyText="Каждый выход проверен"
+        action={
+          <button
+            type="button"
+            className="text-[13px] font-medium text-primary hover:underline"
+            onClick={() => showByHealth("unknown")}
+          >
+            Показать в списке
+          </button>
+        }
+      />
+      <ReminderCard
+        title="Отключённые выходы"
+        count={disabledExits.length}
+        icon={Waypoints}
+        tone="muted"
+        items={reminderItems(disabledExits, "muted")}
+        loading={exits.isLoading}
+        emptyText="Все выходы включены"
+        action={
+          <button
+            type="button"
+            className="text-[13px] font-medium text-primary hover:underline"
+            onClick={() => showByHealth("disabled")}
+          >
+            Показать в списке
+          </button>
+        }
+      />
+    </>
+  );
+
+  return (
+    <ListPage header={header} aside={aside}>
       <QueryState
         isLoading={exits.isLoading}
         isError={exits.isError}
@@ -686,7 +855,7 @@ export function ExitsPage() {
         onRetry={() => void exits.refetch()}
         rows={4}
       >
-        {(exits.data ?? []).length === 0 ? (
+        {allExits.length === 0 ? (
           <EmptyState
             icon={Waypoints}
             title="Выходов пока нет"
@@ -698,75 +867,68 @@ export function ExitsPage() {
               </Button>
             }
           />
+        ) : filteredExits.length === 0 && filtersActive ? (
+          <EmptyState
+            icon={Search}
+            title="Ничего не найдено"
+            description="Измените запрос или сбросьте фильтр — выходы остались на месте."
+            action={
+              <Button variant="outline" onClick={resetFilters}>
+                Сбросить фильтр
+              </Button>
+            }
+          />
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-6">
             {sections.map((section) => (
-              <Card key={section.key}>
-                <CardContent className="p-0">
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b bg-muted/20 px-4 py-3">
-                    <div className="flex items-center gap-2">
-                      <FolderOpen
-                       className="size-4"
-                        style={{ color: section.group?.color ?? undefined }}
-                      />
-                      <span className="text-sm font-semibold">
-                        {section.group?.name ?? "Без группы"}
+              <section key={section.key} className="space-y-3.5">
+                <header className="flex flex-wrap items-center gap-2.5 px-1">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-[14px] border border-border bg-card text-muted-foreground">
+                    <FolderOpen
+                      className="size-5"
+                      style={{ color: section.group?.color ?? undefined }}
+                      aria-hidden
+                    />
+                  </span>
+                  <h2 className="text-base font-semibold text-foreground">
+                    {section.group?.name ?? "Без группы"}
+                  </h2>
+                  {section.group ? (
+                    <>
+                      {section.group.tags.map((tag) => (
+                        <Badge key={tag} variant="secondary" className="font-normal">
+                          {tag}
+                        </Badge>
+                      ))}
+                      <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <Badge variant="outline" className="font-normal">
+                          вход:{" "}
+                          {section.group.servers
+                            .filter((server) => server.roles === "entry" || server.roles === "both")
+                            .map((server) => server.name)
+                            .join(", ") || "любой"}
+                        </Badge>
+                        <Badge variant="outline" className="font-normal">
+                          выход:{" "}
+                          {section.group.servers
+                            .filter((server) => server.roles === "exit" || server.roles === "both")
+                            .map((server) => server.name)
+                            .join(", ") || "не выбран"}
+                        </Badge>
+                        {section.group.exits.length > 0 ? (
+                          <span>{section.group.exits.map((exit) => exit.label).join(" / ")}</span>
+                        ) : null}
                       </span>
-                    </div>
-                    {section.group ? (
-                      <>
-                        {(section.group.tags ?? []).map((tag) => (
-                          <Badge key={tag} variant="secondary" className="font-normal">
-                            {tag}
-                          </Badge>
-                        ))}
-                        <span className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                          <Badge variant="outline" className="font-normal">
-                            вход:{" "}
-                            {section.group.servers
-                              .filter((server) => server.roles === "entry" || server.roles === "both")
-                              .map((server) => server.name)
-                              .join(", ") || "любой"}
-                          </Badge>
-                          <Badge variant="outline" className="font-normal">
-                            выход:{" "}
-                            {section.group.servers
-                              .filter((server) => server.roles === "exit" || server.roles === "both")
-                              .map((server) => server.name)
-                              .join(", ") || "не выбран"}
-                          </Badge>
-                          <span>
-                            {section.group.exits.length > 0
-                              ? section.group.exits.map((exit) => exit.label).join(" / ")
-                              : ""}
-                          </span>
-                        </span>
-                      </>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">
-                        выходы вне папок клиентов
-                      </span>
-                    )}
-                    <Badge variant="muted" className="ml-auto">
-                      {section.items.length}
-                    </Badge>
-                  </div>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Выход</TableHead>
-                        <TableHead>Тип / протокол</TableHead>
-                        <TableHead>Endpoint</TableHead>
-                        <TableHead>Здоровье</TableHead>
-                        <TableHead>Трафик</TableHead>
-                        <TableHead>Включён</TableHead>
-                        <TableHead className="w-10" aria-label="Действия" />
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>{section.items.map(renderExitRow)}</TableBody>
-                  </Table>
-                </CardContent>
-              </Card>
+                    </>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">выходы вне папок клиентов</span>
+                  )}
+                  <Badge variant="muted" className="ml-auto tabular-nums">
+                    {section.items.length}
+                  </Badge>
+                </header>
+                <div className="space-y-2.5">{section.items.map(renderExitRow)}</div>
+              </section>
             ))}
           </div>
         )}
@@ -872,14 +1034,6 @@ export function ExitsPage() {
           success("Проверка завершена");
         }}
       />
-
-      {exits.data ? (
-        <p className="flex items-center gap-2 text-xs text-muted-foreground">
-          <Power className="size-3.5" aria-hidden /> Всего выходов: {(exits.data ?? []).length} ·
-          отключено: {(exits.data ?? []).filter((exit) => !exit.enabled).length}
-          {exitById.size === 0 ? " · реестр пуст" : ""}
-        </p>
-      ) : null}
-    </div>
+    </ListPage>
   );
 }

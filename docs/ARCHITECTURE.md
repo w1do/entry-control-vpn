@@ -37,6 +37,7 @@
 │  │  Traefik (80/443, LE TLS) ──▶ FastAPI                                   │  │
 │  │     /api/v1/*  админ-API (cookie + CSRF)                                │  │
 │  │     /agent/v1/*  API узлов (Bearer agent-token)                         │  │
+│  │     /mcp  MCP-сервер (Streamable HTTP, Bearer mcp-ключ, scopes)         │  │
 │  │     /sub/{token}  подписка клиента (публичный, токен-капабилити)        │  │
 │  │     /healthz  health-check, /metrics  Prometheus (Bearer METRICS_TOKEN) │  │
 │  │     /  SPA (React, статика из app/static)                               │  │
@@ -89,6 +90,9 @@ backend/
                        health_monitor (инциденты), scheduler_setup (APScheduler jobs),
                        cloudflare (Cloudflare API), cloudflare_tunnels (публикация портов)
     compiler/          детерминированная генерация конфигов Xray (см. §4)
+    mcp/               MCP-сервер: server, registry (scope/идемпотентность/аудит),
+                       tools/<domain>.py, auth (Bearer-ключи, rate limit), keys (CLI),
+                       masking, pagination, errors
     static/            сюда Dockerfile кладёт собранный frontend/dist
   alembic/             миграции (entrypoint: alembic upgrade head)
   tests/               pytest + golden-тесты компилятора
@@ -249,6 +253,31 @@ ingress (последний туннель сервиса снимает юни�
 коннектор подключился. Шаги и длительность — `jobs`/`job_events` (`tunnel_*`), журнал —
 `GET /api/v1/cloudflare-tunnels/{id}/operations`.
 
+### 3.8 MCP-доступ агента
+
+MCP-сервер (`backend/app/mcp/`) смонтирован в то же FastAPI-приложение по пути `/mcp`
+(Streamable HTTP, официальный Python SDK `mcp==2.4.1`); отдельного порта нет. Каждый запрос
+аутентифицируется ключом `Authorization: Bearer mcp_<key_id>_<secret>`: в БД (`mcp_keys`)
+хранится только sha256 ключа, scopes, `last_used_at`, `revoked_at`; без ключа или после
+отзыва — 401. Rate limit — на ключ (`MCP_RATE_LIMIT_REQUESTS`/`MCP_RATE_LIMIT_WINDOW_SECONDS`),
+CORS — из `CORS_ORIGINS`, security-заголовки — общий middleware. Выдача и отзыв ключей —
+CLI `python -m app.mcp.keys create|list|revoke`; `GET /api/v1/mcp-keys` отдаёт список без
+хэшей и секретов для карточки в Настройках.
+
+Scopes — `<domain>:read|write|danger` (домены: servers, exits, groups, sites, routing, clients,
+tunnels, cloudflare, backup, metrics, health, incidents, events, jobs, settings, auth; `*`).
+Реестр инструментов (`mcp/registry.py`, `mcp/tools/<domain>.py`) проверяет scope до вызова
+сервиса; `capabilities` показывает доступные инструменты и скрытые с причиной. Ответы и
+ошибки — `{code, message, details}`; опасные действия требуют `confirm: true`, создание
+принимает `idempotency_key`, списки — курсорную пагинацию (`limit`, `cursor` → `next_cursor`).
+Каждое изменение пишет событие аудита `actor=agent:<key_id>`, `kind=mcp.<tool>` с
+маскированными аргументами; секреты маскируются в ответах и логах, токен коннектора
+возвращается только в ответе `cf_tunnels_connector_command` и не попадает в аудит.
+Асинхронные операции (`servers_create`, `routing_apply`, действия и т.п.) возвращают
+`job_id`/`revision_id`: успех job не означает, что узел применил конфигурацию — агент
+опрашивает `jobs_get`/`servers_get` (SSE через MCP не транслируется). REST и MCP — два
+адаптера над сервисами `app/services/*`; каталог инструментов и контракт — [MCP.md](MCP.md).
+
 ## 4. Маршрутизация и компилятор Xray
 
 Компилятор (`backend/app/compiler`, контракт — INTERFACES §3) — чистые функции без БД:
@@ -309,6 +338,8 @@ PostgreSQL через `DATABASE_URL=postgresql+asyncpg://...`. Время — UT
 | `cloudflare_settings` | singleton id=1: API-токен Cloudflare (шифр + last4), zone/account, token_valid, last_checked/error |
 | `cloudflare_servers` | один Cloudflare-туннель и сервис `cloudflared` на сервер: cf_tunnel_id, tunnel_name, account_id, token_enc |
 | `cloudflare_tunnels` | опубликованный маршрут: name, slug, hostname (уникален), port, status, zone_id, DNS-record id, error |
+| `mcp_keys` | ключи MCP: name, key_hash (sha256, уникален), scopes JSON, created_at, last_used_at, revoked_at |
+| `mcp_idempotency` | результаты идемпотентных созданий: key_id, key, tool, args_hash, result_json (уникальность key_id+key+tool) |
 
 Секреты в БД — только Fernet-шифротекст (`secret_enc`, `reality_private_key_enc`,
 `interconnect_uuid_enc`, `cloudflare_settings.api_token_enc`, `cloudflare_servers.token_enc`);
@@ -328,6 +359,12 @@ idle/TTL, revoke при logout/смене пароля. CSRF: проверка O
 расшифровка — только в памяти на время операции. Redaction в логах по ключам
 password/secret/token/authorization/cookie/private_key. `/metrics` защищён `METRICS_TOKEN`,
 `/sub/{token}` — капабилити-токен с rate limit.
+
+**MCP.** Ключи MCP отделены от cookie-сессии админа: только sha256 в БД, Bearer-заголовок,
+scopes на каждый инструмент, rate limit per key, 401 без ключа и после отзыва. Опасные
+действия — `confirm: true` + scope `danger`; создание идемпотентно по `idempotency_key`.
+Каждое изменение — в аудите (`actor=agent:<key_id>`, `kind=mcp.<tool>`, маскированные
+аргументы и результат); ключи и секреты не логируются, маскируются в ответах инструментов.
 
 **Сеть.** Наружу только 80/443 (Traefik, LE TLS, HSTS при secure-cookie). Порт 8000 не
 публикуется, БД — во внутренней сети `internal`, Docker socket в контейнер не монтируется.

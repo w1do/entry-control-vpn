@@ -74,7 +74,7 @@ export function TunnelConnectorsCell({ tunnel, onJob, onConnect }: TunnelConnect
 
   if (tunnel.config_src === "local") {
     return (
-      <p className="max-w-56 text-xs text-muted-foreground">
+      <p className="rounded-[14px] border border-border bg-card-alt p-4 text-sm text-muted-foreground">
         Старая схема: туннель работает только на сервере панели. Пересоздайте его, чтобы запускать
         где угодно.
       </p>
@@ -84,21 +84,26 @@ export function TunnelConnectorsCell({ tunnel, onJob, onConnect }: TunnelConnect
   const busy = add.isPending || remove.isPending || tunnel.status === "deleting";
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-4">
       {tunnel.connectors.length === 0 ? (
-        <p className="text-xs text-muted-foreground">коннектор не подключён</p>
+        <p className="rounded-[14px] border border-dashed border-border bg-card-alt/60 px-4 py-3 text-sm text-muted-foreground">
+          Коннектор не подключён.
+        </p>
       ) : (
-        <ul className="space-y-1">
+        <ul className="space-y-2">
           {tunnel.connectors.map((connector) => (
-            <li key={connector.server_id} className="flex items-start gap-1.5">
+            <li
+              key={connector.server_id}
+              className="flex items-start gap-2.5 rounded-[14px] border border-border bg-card-alt p-3"
+            >
               <CloudflareConnectorStatusBadge status={connector.status} />
               <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm">
+                <span className="block truncate text-sm font-medium text-foreground">
                   {connector.server_name ?? `сервер #${connector.server_id}`}
                 </span>
                 {connector.last_error ? (
                   <span
-                    className="block max-w-56 truncate text-xs text-destructive"
+                    className="block truncate text-xs text-destructive"
                     title={connector.last_error}
                   >
                     {connector.last_error}
@@ -109,7 +114,7 @@ export function TunnelConnectorsCell({ tunnel, onJob, onConnect }: TunnelConnect
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="size-6 shrink-0"
+                  className="size-7 shrink-0"
                   aria-label={`Убрать коннектор с сервера ${connector.server_name ?? `#${connector.server_id}`}`}
                   title="Убрать"
                   disabled={busy}
@@ -123,11 +128,10 @@ export function TunnelConnectorsCell({ tunnel, onJob, onConnect }: TunnelConnect
         </ul>
       )}
 
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           variant="outline"
           size="sm"
-          className="h-7 px-2 text-xs"
           onClick={onConnect}
           disabled={tunnel.status === "deleting"}
         >
@@ -140,7 +144,6 @@ export function TunnelConnectorsCell({ tunnel, onJob, onConnect }: TunnelConnect
             <Button
               variant="ghost"
               size="sm"
-              className="h-7 px-2 text-xs"
               disabled={busy || candidates.length === 0}
               title={candidates.length === 0 ? "Нет свободных серверов панели" : undefined}
             >

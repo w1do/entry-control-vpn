@@ -19,6 +19,25 @@ export interface LoginResponse {
   csrf_token: string;
 }
 
+export interface AuthSession {
+  id: number;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  ip?: string | null;
+  user_agent?: string | null;
+  current: boolean;
+}
+
+export interface McpKey {
+  id: number;
+  name: string;
+  scopes: string[];
+  created_at: string | null;
+  last_used_at: string | null;
+  revoked_at: string | null;
+}
+
 export type ServerRole = "entry" | "exit" | "both";
 
 export type ServerStatus =

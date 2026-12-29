@@ -48,6 +48,13 @@ CLEANUP_TEMPLATE = (
 Connector = Callable[..., Awaitable[Any]]
 
 
+def snapshot(app_state: Any) -> dict[str, Any]:
+    manager = getattr(app_state, "tunnel_manager", None)
+    if manager is None:
+        return {"enabled": False, "remote_port": None, "dest_port": None, "servers": []}
+    return manager.snapshot()
+
+
 @dataclass
 class TunnelStatus:
     server_id: int

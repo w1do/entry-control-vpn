@@ -3,12 +3,14 @@ import { Link } from "@tanstack/react-router";
 import {
   ArrowRight,
   CircleAlert,
+  Ellipsis,
   Folder,
   FolderOpen,
   FolderPlus,
   Loader2,
   Pencil,
   Plus,
+  Search,
   Server as ServerIcon,
   Settings2,
   Tags,
@@ -18,6 +20,8 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { QueryState } from "@/components/common/query-state";
+import { ListPage } from "@/components/domain/list-page";
+import { ReminderCard, type ReminderItem } from "@/components/domain/reminder-card";
 import { GroupSettingsDialog } from "@/components/groups/group-settings-dialog";
 import { AllowlistPicker } from "@/components/sites/allowlist-picker";
 import {
@@ -60,6 +64,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { ExitHealthBadge, StatusBadge } from "@/components/ui/status-badge";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
@@ -76,6 +81,16 @@ import { useToast } from "@/lib/toast";
 import { cn, regionLabel } from "@/lib/utils";
 
 const GROUP_COLORS = ["#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#a855f7", "#64748b"];
+
+type GroupFilter = "all" | "enabled" | "disabled" | "no-exits" | "no-clients";
+
+const GROUP_FILTERS: { value: GroupFilter; label: string }[] = [
+  { value: "all", label: "Все группы" },
+  { value: "enabled", label: "Включённые" },
+  { value: "disabled", label: "Выключенные" },
+  { value: "no-exits", label: "Без выходов" },
+  { value: "no-clients", label: "Без клиентов" },
+];
 
 function splitTags(value: string): string[] {
   return value
@@ -206,7 +221,9 @@ function GroupDialog({ open, onOpenChange, group, exits, servers, clients, onSav
       <DialogContent className="max-h-[92vh] max-w-3xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <FolderPlus className="size-5 text-muted-foreground" />
+            <span className="flex size-9 items-center justify-center rounded-[14px] border border-border bg-card-alt text-muted-foreground">
+              <FolderPlus className="size-4.5" aria-hidden />
+            </span>
             {group ? `Группа «${group.name}»` : "Новая группа настроек"}
           </DialogTitle>
           <DialogDescription>
@@ -309,7 +326,7 @@ function GroupDialog({ open, onOpenChange, group, exits, servers, clients, onSav
               <p className="text-sm font-medium">Клиенты в группе</p>
               <Badge variant="muted">{form.clientIds.length} выбрано</Badge>
             </div>
-            <div className="max-h-56 overflow-y-auto rounded-lg border">
+            <div className="max-h-56 overflow-y-auto rounded-[14px] border border-border bg-card-alt/60">
               {clients.length === 0 ? (
                 <p className="px-3 py-4 text-sm text-muted-foreground">
                   Клиентов пока нет. Создайте их на странице «Клиенты».
@@ -320,7 +337,7 @@ function GroupDialog({ open, onOpenChange, group, exits, servers, clients, onSav
                   return (
                     <label
                       key={client.id}
-                      className="flex cursor-pointer items-center gap-3 border-b px-3 py-2 text-sm last:border-b-0 hover:bg-accent"
+                      className="flex cursor-pointer items-center gap-3 border-b border-border px-3 py-2 text-sm last:border-b-0 hover:bg-accent"
                     >
                       <Checkbox
                         checked={checked}
@@ -353,7 +370,7 @@ function GroupDialog({ open, onOpenChange, group, exits, servers, clients, onSav
             </p>
           </div>
 
-          <div className="flex items-center justify-between rounded-lg border p-3">
+          <div className="flex items-center justify-between gap-3 rounded-[14px] border border-border bg-card-alt p-4">
             <div>
               <p className="text-sm font-medium">Группа включена</p>
               <p className="text-xs text-muted-foreground">
@@ -402,25 +419,24 @@ interface GroupCardProps {
 
 function GroupCard({ group, onEdit, onSettings, onDelete, onToggle, toggling }: GroupCardProps) {
   return (
-    <div
-      className="flex flex-col overflow-hidden rounded-xl border bg-card shadow-sm"
-      style={{ borderTopColor: group.color, borderTopWidth: 3 }}
-    >
-      <div className="flex items-start justify-between gap-3 border-b bg-muted/20 p-4">
+    <article className="card-motion flex flex-col gap-5 rounded-card border border-border bg-card p-5 sm:p-6">
+      <header className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          <div
-            className="flex size-10 shrink-0 items-center justify-center rounded-lg"
-            style={{ backgroundColor: `${group.color}1f`, color: group.color }}
+          <span
+            className="flex size-10 shrink-0 items-center justify-center rounded-[14px] border border-border bg-card-alt"
+            style={{ color: group.color }}
           >
             <FolderOpen className="size-5" aria-hidden />
-          </div>
-          <div className="min-w-0">
+          </span>
+          <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="truncate text-base font-semibold">{group.name}</h3>
-              {!group.enabled ? <Badge variant="muted">выключена</Badge> : null}
+              <h3 className="truncate text-lg font-semibold text-foreground">{group.name}</h3>
+              <StatusBadge tone={group.enabled ? "success" : "muted"}>
+                {group.enabled ? "Включена" : "Выключена"}
+              </StatusBadge>
             </div>
             {group.tags.length > 0 ? (
-              <div className="mt-1 flex flex-wrap gap-1">
+              <div className="flex flex-wrap gap-1">
                 {group.tags.map((tag) => (
                   <Badge key={tag} variant="secondary" className="font-normal">
                     {tag}
@@ -428,11 +444,11 @@ function GroupCard({ group, onEdit, onSettings, onDelete, onToggle, toggling }: 
                 ))}
               </div>
             ) : (
-              <p className="mt-1 text-xs text-muted-foreground">без тегов</p>
+              <p className="text-[13px] text-muted-foreground">без тегов</p>
             )}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-2">
           <Button
             variant="ghost"
             size="icon"
@@ -450,7 +466,7 @@ function GroupCard({ group, onEdit, onSettings, onDelete, onToggle, toggling }: 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button variant="ghost" size="icon" aria-label={`Действия для ${group.name}`}>
-                <Pencil className="size-4" />
+                <Ellipsis className="size-4" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
@@ -466,11 +482,11 @@ function GroupCard({ group, onEdit, onSettings, onDelete, onToggle, toggling }: 
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-      </div>
+      </header>
 
-      <div className="flex-1 space-y-4 p-4">
+      <div className="space-y-4">
         <div className="space-y-2">
-          <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Цепочка</p>
+          <p className="text-[12.5px] font-medium uppercase tracking-wide text-muted-foreground">Маршрут</p>
           <div className="flex flex-wrap items-center gap-2 text-sm">
             <Badge variant="outline" className="gap-1 font-normal">
               <ServerIcon className="size-3.5" />
@@ -482,25 +498,34 @@ function GroupCard({ group, onEdit, onSettings, onDelete, onToggle, toggling }: 
                 <CircleAlert className="size-3.5" />
                 выходы не выбраны
               </Badge>
+            ) : null}
+          </div>
+          <div className="rounded-[14px] border border-border bg-card-alt/60 p-3">
+            {group.exits.length === 0 ? (
+              <p className="text-xs text-destructive">
+                Пока выходы не выбраны, трафик клиентов этой группы блокируется (fail-closed).
+              </p>
             ) : (
-              group.exits.map((exit, index) => (
-                <span key={exit.id} className="flex items-center gap-2">
-                  {index > 0 ? <span className="text-xs text-muted-foreground">резерв</span> : null}
-                  <Badge variant="muted" className="gap-1 font-normal">
-                    <Waypoints className="size-3.5" />
-                    {group.servers.find((server) => server.id === exit.server_id)?.name ??
-                      exitLabel(exit)}
-                    <span className="text-[10px] opacity-70">{exit.label}</span>
-                  </Badge>
-                </span>
-              ))
+              <ol className="space-y-1.5">
+                {group.exits.map((exit, index) => (
+                  <li key={exit.id} className="flex items-center gap-2 text-sm">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-card text-[12px] font-semibold tabular-nums text-muted-foreground">
+                      {index + 1}
+                    </span>
+                    <span className="min-w-0 flex-1 truncate">
+                      {group.servers.find((server) => server.id === exit.server_id)?.name ??
+                        exitLabel(exit)}
+                      <span className="ml-1.5 text-[13px] text-muted-foreground">{exit.label}</span>
+                    </span>
+                    {index > 0 ? (
+                      <span className="shrink-0 text-[12.5px] text-muted-foreground">резерв</span>
+                    ) : null}
+                    <ExitHealthBadge health={exit.health} />
+                  </li>
+                ))}
+              </ol>
             )}
           </div>
-          {group.exits.length === 0 ? (
-            <p className="text-xs text-destructive">
-              Пока выходы не выбраны, трафик клиентов этой группы блокируется (fail-closed).
-            </p>
-          ) : null}
         </div>
 
         {group.description ? (
@@ -508,27 +533,7 @@ function GroupCard({ group, onEdit, onSettings, onDelete, onToggle, toggling }: 
         ) : null}
 
         <div className="space-y-2">
-          <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
-            <ServerIcon className="size-3.5" /> Серверы ({group.servers.length})
-          </p>
-          {group.servers.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Серверы не привязаны — добавьте их на странице «Серверы».
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {group.servers.map((server) => (
-                <Badge key={server.id} variant="outline" className="font-normal">
-                  {server.name}
-                  <span className="text-[10px] text-muted-foreground">{server.roles}</span>
-                </Badge>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="space-y-2">
-          <p className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground">
+          <p className="flex items-center gap-1.5 text-[12.5px] font-medium uppercase tracking-wide text-muted-foreground">
             <Users className="size-3.5" /> Клиенты ({group.clients.length})
           </p>
           {group.clients.length === 0 ? (
@@ -543,8 +548,28 @@ function GroupCard({ group, onEdit, onSettings, onDelete, onToggle, toggling }: 
             </div>
           )}
         </div>
+
+        <div className="space-y-2">
+          <p className="flex items-center gap-1.5 text-[12.5px] font-medium uppercase tracking-wide text-muted-foreground">
+            <Waypoints className="size-3.5" /> Серверы ({group.servers.length})
+          </p>
+          {group.servers.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Серверы не привязаны — добавьте их на странице «Серверы».
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {group.servers.map((server) => (
+                <Badge key={server.id} variant="outline" className="font-normal">
+                  {server.name}
+                  <span className="text-[12px] text-muted-foreground">{server.roles}</span>
+                </Badge>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
-    </div>
+    </article>
   );
 }
 
@@ -557,6 +582,8 @@ export function GroupsPage() {
   const exits = useQuery(exitsQuery);
   const servers = useQuery(serversQuery);
   const clients = useQuery(clientsQuery);
+  const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState<GroupFilter>("all");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editing, setEditing] = useState<SettingsGroup | null>(null);
   const [settingsGroup, setSettingsGroup] = useState<SettingsGroup | null>(null);
@@ -589,26 +616,174 @@ export function GroupsPage() {
     onError: (mutationError) => toastError("Не удалось изменить группу", errorMessage(mutationError)),
   });
 
+  const allGroups = groups.data ?? [];
   const ungrouped = (clients.data ?? []).filter((client) => !client.group_id);
 
-  return (
-    <div className="space-y-6">
-      <PageHeader
-        title="Группы настроек"
-        description="Папки клиентов: entry → цепочка выходов, теги и состав. Клиенты группы ходят через её выходы, а не через global default."
-        actions={
-          <Button
-            onClick={() => {
-              setEditing(null);
-              setDialogOpen(true);
-            }}
+  const filteredGroups = useMemo(() => {
+    const term = query.trim().toLowerCase();
+    return allGroups.filter((group) => {
+      if (filter === "enabled" && !group.enabled) return false;
+      if (filter === "disabled" && group.enabled) return false;
+      if (filter === "no-exits" && group.exits.length > 0) return false;
+      if (filter === "no-clients" && group.clients.length > 0) return false;
+      if (!term) return true;
+      const haystack = [
+        group.name,
+        group.description ?? "",
+        ...group.tags,
+        ...group.clients.map((client) => client.name),
+        ...group.exits.map((exit) => exit.label),
+        ...group.servers.map((server) => server.name),
+      ]
+        .join(" ")
+        .toLowerCase();
+      return haystack.includes(term);
+    });
+  }, [allGroups, query, filter]);
+
+  const filtersActive = query.trim() !== "" || filter !== "all";
+
+  const resetFilters = () => {
+    setQuery("");
+    setFilter("all");
+  };
+
+  const showByFilter = (value: GroupFilter) => {
+    setQuery("");
+    setFilter(value);
+  };
+
+  const withoutExits = allGroups.filter((group) => group.exits.length === 0);
+  const disabledGroups = allGroups.filter((group) => !group.enabled);
+
+  const withoutExitsItems: ReminderItem[] = withoutExits.map((group) => ({
+    id: group.id,
+    title: group.name,
+    meta: `${group.clients.length} клиентов · трафик блокируется`,
+    tone: "destructive",
+  }));
+  const disabledItems: ReminderItem[] = disabledGroups.map((group) => ({
+    id: group.id,
+    title: group.name,
+    meta: `${group.clients.length} клиентов`,
+    tone: "muted",
+  }));
+  const ungroupedItems: ReminderItem[] = ungrouped.map((client) => ({
+    id: client.id,
+    title: client.name,
+    meta: client.email_tag,
+    tone: "warning",
+  }));
+
+  const header = (
+    <PageHeader
+      title="Группы настроек"
+      description="Папки клиентов: entry → цепочка выходов, теги и состав. Клиенты группы ходят через её выходы, а не через global default."
+      count={filteredGroups.length}
+      actions={
+        <Button
+          onClick={() => {
+            setEditing(null);
+            setDialogOpen(true);
+          }}
+        >
+          <Plus />
+          Новая группа
+        </Button>
+      }
+      search={
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden
+          />
+          <Input
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="Поиск по названию, тегам или клиентам"
+            aria-label="Поиск групп"
+            className="pl-9"
+          />
+        </div>
+      }
+      filter={
+        <Select value={filter} onValueChange={(value) => setFilter(value as GroupFilter)}>
+          <SelectTrigger className="w-full sm:w-48" aria-label="Фильтр групп">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {GROUP_FILTERS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      }
+    />
+  );
+
+  const aside = (
+    <>
+      <ReminderCard
+        title="Группы без выходов"
+        count={withoutExits.length}
+        icon={CircleAlert}
+        tone="destructive"
+        items={withoutExitsItems}
+        loading={groups.isLoading}
+        emptyText="У всех групп выбраны выходы"
+        action={
+          <button
+            type="button"
+            className="text-[13px] font-medium text-primary hover:underline"
+            onClick={() => showByFilter("no-exits")}
           >
-            <Plus />
-            Новая группа
-          </Button>
+            Показать в списке
+          </button>
         }
       />
+      <ReminderCard
+        title="Выключенные группы"
+        count={disabledGroups.length}
+        icon={Folder}
+        tone="muted"
+        items={disabledItems}
+        loading={groups.isLoading}
+        emptyText="Все группы включены"
+        action={
+          <button
+            type="button"
+            className="text-[13px] font-medium text-primary hover:underline"
+            onClick={() => showByFilter("disabled")}
+          >
+            Показать в списке
+          </button>
+        }
+      />
+      <ReminderCard
+        title="Клиенты без группы"
+        count={ungrouped.length}
+        icon={Users}
+        tone="warning"
+        items={ungroupedItems}
+        loading={clients.isLoading}
+        emptyText="Все клиенты распределены по группам"
+        action={
+          <Link
+            to="/clients"
+            className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
+          >
+            Открыть клиентов
+            <ArrowRight className="size-4" />
+          </Link>
+        }
+      />
+    </>
+  );
 
+  return (
+    <ListPage header={header} aside={aside}>
       <Alert variant="info">
         <Tags aria-hidden />
         <AlertTitle>Как это работает</AlertTitle>
@@ -626,7 +801,7 @@ export function GroupsPage() {
         onRetry={() => void groups.refetch()}
         rows={4}
       >
-        {(groups.data ?? []).length === 0 ? (
+        {allGroups.length === 0 ? (
           <EmptyState
             icon={Folder}
             title="Групп пока нет"
@@ -638,9 +813,20 @@ export function GroupsPage() {
               </Button>
             }
           />
+        ) : filteredGroups.length === 0 && filtersActive ? (
+          <EmptyState
+            icon={Search}
+            title="Ничего не найдено"
+            description="Измените запрос или сбросьте фильтр — группы остались на месте."
+            action={
+              <Button variant="outline" onClick={resetFilters}>
+                Сбросить фильтр
+              </Button>
+            }
+          />
         ) : (
-          <div className="grid gap-4 lg:grid-cols-2">
-            {(groups.data ?? []).map((group) => (
+          <div className="grid gap-5 md:grid-cols-2">
+            {filteredGroups.map((group) => (
               <GroupCard
                 key={group.id}
                 group={group}
@@ -657,34 +843,6 @@ export function GroupsPage() {
           </div>
         )}
       </QueryState>
-
-      <div className="rounded-xl border bg-card p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h3 className="flex items-center gap-2 text-sm font-semibold">
-              <Folder className="size-4 text-muted-foreground" />
-              Без группы ({ungrouped.length})
-            </h3>
-            <p className="mt-1 text-xs text-muted-foreground">
-              Эти клиенты используют глобальный выход по умолчанию. Их можно распределить по папкам.
-            </p>
-          </div>
-          <Button asChild variant="outline" size="sm">
-            <Link to="/clients">Открыть клиентов</Link>
-          </Button>
-        </div>
-        {ungrouped.length > 0 ? (
-          <div className="mt-3 flex flex-wrap gap-1.5">
-            {ungrouped.map((client) => (
-              <Badge key={client.id} variant="muted">
-                {client.name}
-              </Badge>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-3 text-sm text-muted-foreground">Все клиенты распределены по группам.</p>
-        )}
-      </div>
 
       <GroupSettingsDialog
         group={settingsGroup}
@@ -734,6 +892,6 @@ export function GroupsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </ListPage>
   );
 }

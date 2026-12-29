@@ -1,34 +1,31 @@
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import {
   Activity,
   ArrowRight,
   CircleAlert,
+  Cloud,
   Gauge,
   Globe2,
-  Link2,
+  Hourglass,
   Plus,
+  RefreshCw,
   Server,
-  ShieldCheck,
   TriangleAlert,
   Users,
   Waypoints,
 } from "lucide-react";
-import { useState } from "react";
+import { IncidentsList } from "@/components/common/incidents-list";
 import { QueryState } from "@/components/common/query-state";
 import { StatCard } from "@/components/common/stat-card";
 import { TrafficChart } from "@/components/common/traffic-chart";
-import { IncidentsList } from "@/components/common/incidents-list";
+import { ReminderCard, type ReminderItem } from "@/components/domain/reminder-card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { PageHeader } from "@/components/ui/page-header";
 import {
   Select,
   SelectContent,
@@ -36,6 +33,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { usePanelSignals } from "@/lib/panel-signals";
 import {
   computeRoutingStatus,
   exitsQuery,
@@ -44,7 +42,13 @@ import {
   routingProfileQuery,
   trafficQuery,
 } from "@/lib/queries";
-import { formatBytes, formatNumber, formatPercent, normalizeTraffic } from "@/lib/utils";
+import {
+  formatBytes,
+  formatNumber,
+  formatPercent,
+  normalizeTraffic,
+  serverStatusLabel,
+} from "@/lib/utils";
 
 type TrafficRange = "24h" | "7d" | "30d";
 
@@ -54,6 +58,15 @@ const RANGE_LABELS: Record<TrafficRange, string> = {
   "30d": "30 дней",
 };
 
+function DetailRow({ label, children }: { label: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="font-medium text-foreground">{children}</span>
+    </div>
+  );
+}
+
 export function DashboardPage() {
   const [range, setRange] = useState<TrafficRange>("24h");
   const overview = useQuery(overviewQuery);
@@ -61,6 +74,7 @@ export function DashboardPage() {
   const me = useQuery(meQuery);
   const profile = useQuery(routingProfileQuery);
   const exits = useQuery(exitsQuery);
+  const signals = usePanelSignals();
 
   const routing = computeRoutingStatus(profile.data, exits.data);
   const data = overview.data;
@@ -78,18 +92,53 @@ export function DashboardPage() {
     : routing.enabled
       ? "Не настроена"
       : "Выключена";
-  const routingHint = routing.ready
-    ? `Выходы по умолчанию: ${routing.healthyDefaultExits.length} доступно`
-    : "Трафик блокируется (fail-closed)";
+  const revisionValue = signals.latestRevision ? `#${signals.latestRevision.id}` : "—";
+  const revisionHint =
+    signals.unappliedServers.length > 0
+      ? `${signals.unappliedServers.length} узлов ждут применения`
+      : "Все узлы на последней ревизии";
+
+  const limitItems: ReminderItem[] = signals.limitWatchClients.slice(0, 4).map((entry) => ({
+    id: entry.client.id,
+    title: entry.client.name,
+    meta: entry.exceeded
+      ? "Лимит трафика исчерпан"
+      : `${Math.round(entry.ratio * 100)}% лимита · осталось ${formatBytes(entry.remaining)}`,
+    tone: entry.exceeded ? "destructive" : "warning",
+  }));
+  const unappliedItems: ReminderItem[] = signals.unappliedServers.slice(0, 4).map((server) => ({
+    id: server.id,
+    title: server.name,
+    meta: `Ревизия #${server.revision_id ?? 0} · последняя #${signals.latestRevision?.id ?? "—"}`,
+    tone: "warning",
+  }));
+  const failingItems: ReminderItem[] = signals.failingServers.slice(0, 4).map((server) => ({
+    id: server.id,
+    title: server.name,
+    meta: `${serverStatusLabel(server.status)}${server.degraded_reason ? ` · ${server.degraded_reason}` : ""}`,
+    tone: server.status === "degraded" ? "warning" : "destructive",
+  }));
+  const cleanupItems: ReminderItem[] = signals.cleanupTunnels.slice(0, 4).map((tunnel) => ({
+    id: tunnel.id,
+    title: tunnel.name,
+    meta: tunnel.server_name ?? tunnel.hostname ?? "Внешний туннель",
+    tone: "destructive",
+  }));
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col gap-1">
-        <h1 className="text-2xl font-semibold tracking-tight">Дашборд</h1>
-        <p className="text-sm text-muted-foreground">
-          Сводка состояния парка, трафик и последние инциденты.
-        </p>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        title="Дашборд"
+        description="Сводка состояния парка, трафик и последние инциденты."
+        actions={
+          <Button asChild size="sm">
+            <Link to="/servers/new">
+              <Plus />
+              Добавить сервер
+            </Link>
+          </Button>
+        }
+      />
 
       {me.data?.weak_password ? (
         <Alert variant="warning">
@@ -138,13 +187,13 @@ export function DashboardPage() {
         onRetry={() => void overview.refetch()}
         rows={2}
       >
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard
             label="Узлы онлайн"
             value={`${formatNumber(nodesOnline)} / ${formatNumber(nodesTotal)}`}
             icon={Server}
             tone={nodesTotal > 0 && nodesOnline === nodesTotal ? "success" : "warning"}
-            hint="по heartbeat за последние 90 секунд"
+            hint="heartbeat за последние 90 секунд"
           />
           <StatCard
             label="Трафик за сегодня"
@@ -154,80 +203,115 @@ export function DashboardPage() {
             hint="uplink + downlink по всем узлам"
           />
           <StatCard
-            label="Активные соединения"
-            value={formatNumber(connections)}
-            icon={Link2}
-            hint="accepted за последние 15 секунд"
+            label="Ревизии"
+            value={revisionValue}
+            icon={RefreshCw}
+            tone={signals.unappliedServers.length > 0 ? "warning" : "success"}
+            hint={revisionHint}
           />
           <StatCard
-            label="Ошибки за час"
-            value={formatNumber(errors)}
+            label="Открытые инциденты"
+            value={formatNumber(signals.activeIncidents.length)}
             icon={CircleAlert}
-            tone={errors > 0 ? "warning" : "success"}
-            hint="routing_blocked, rejected, health_failed"
-          />
-          <StatCard
-            label="Маршрутизация"
-            value={routingValue}
-            icon={ShieldCheck}
-            tone={routing.ready ? "success" : "destructive"}
-            hint={routingHint}
+            tone={signals.activeIncidents.length > 0 ? "destructive" : "success"}
+            hint={
+              signals.criticalIncidents > 0
+                ? `${signals.criticalIncidents} критичных`
+                : "Критичных нет"
+            }
           />
         </div>
       </QueryState>
 
-      <div className="grid gap-6 xl:grid-cols-3">
-        <Card className="xl:col-span-2">
-          <CardHeader className="flex-row items-start justify-between gap-3">
-            <div className="space-y-1">
-              <CardTitle>Трафик</CardTitle>
-              <CardDescription>
-                Разбивка по узлам · {RANGE_LABELS[range]} · данные обновляются каждую минуту
-              </CardDescription>
-            </div>
-            <Select value={range} onValueChange={(value) => setRange(value as TrafficRange)}>
-              <SelectTrigger className="w-32" aria-label="Период графика">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {(Object.keys(RANGE_LABELS) as TrafficRange[]).map((value) => (
-                  <SelectItem key={value} value={value}>
-                    {RANGE_LABELS[value]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </CardHeader>
-          <CardContent>
-            <QueryState
-              isLoading={traffic.isLoading}
-              isError={traffic.isError}
-              error={traffic.error}
-              onRetry={() => void traffic.refetch()}
-              rows={2}
-            >
-              <TrafficChart data={traffic.data} range={range} height={300} />
-            </QueryState>
-          </CardContent>
-        </Card>
-
-        <div className="space-y-6">
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0 space-y-4">
           <Card>
-            <CardHeader>
-              <CardTitle>Последние инциденты</CardTitle>
-              <CardDescription>Критичные события и деградации узлов и выходов.</CardDescription>
+            <CardHeader className="flex-row items-start justify-between gap-3">
+              <div className="space-y-1">
+                <CardTitle>Трафик</CardTitle>
+                <CardDescription>
+                  Разбивка по узлам · {RANGE_LABELS[range]} · данные обновляются каждую минуту
+                </CardDescription>
+              </div>
+              <Select value={range} onValueChange={(value) => setRange(value as TrafficRange)}>
+                <SelectTrigger className="w-32" aria-label="Период графика">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {(Object.keys(RANGE_LABELS) as TrafficRange[]).map((value) => (
+                    <SelectItem key={value} value={value}>
+                      {RANGE_LABELS[value]}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </CardHeader>
             <CardContent>
-              <IncidentsList limit={5} compact />
+              <QueryState
+                isLoading={traffic.isLoading}
+                isError={traffic.isError}
+                error={traffic.error}
+                onRetry={() => void traffic.refetch()}
+                rows={2}
+              >
+                <TrafficChart data={traffic.data} range={range} height={280} />
+              </QueryState>
             </CardContent>
           </Card>
+
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle>Последние инциденты</CardTitle>
+                <CardDescription>Критичные события и деградации узлов и выходов.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <IncidentsList limit={5} compact />
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Состояние профиля</CardTitle>
+                <CardDescription>Маршрутизация, выходы и сетевые показатели.</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <DetailRow label="Профиль">
+                  <Badge variant={routing.enabled ? "default" : "muted"}>
+                    {routing.enabled ? "Включён" : "Выключен"}
+                  </Badge>
+                </DetailRow>
+                <DetailRow label="Маршрутизация">
+                  <Badge variant={routing.ready ? "success" : "destructive"}>{routingValue}</Badge>
+                </DetailRow>
+                <DetailRow label="Выходов по умолчанию">
+                  {formatNumber(routing.defaultExits.length)}
+                </DetailRow>
+                <DetailRow label="Доступно из них">
+                  {formatNumber(routing.healthyDefaultExits.length)}
+                </DetailRow>
+                <DetailRow label="Активные соединения">{formatNumber(connections)}</DetailRow>
+                <DetailRow label="Ошибки за час">{formatNumber(errors)}</DetailRow>
+                <DetailRow label="Uptime 24 ч">{formatPercent(uptime)}</DetailRow>
+                <DetailRow
+                  label={
+                    <span className="flex items-center gap-2">
+                      <Gauge className="size-4" /> Вошёл как
+                    </span>
+                  }
+                >
+                  <span className="block max-w-40 truncate">{me.data?.email ?? "—"}</span>
+                </DetailRow>
+              </CardContent>
+            </Card>
+          </div>
 
           <Card>
             <CardHeader>
               <CardTitle>Быстрые действия</CardTitle>
               <CardDescription>Типовые шаги настройки панели.</CardDescription>
             </CardHeader>
-            <CardContent className="grid gap-2">
+            <CardContent className="grid gap-2 sm:grid-cols-2">
               <Button asChild variant="outline" className="justify-start">
                 <Link to="/servers/new">
                   <Plus />
@@ -254,39 +338,82 @@ export function DashboardPage() {
               </Button>
             </CardContent>
           </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle>Состояние профиля</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">Профиль</span>
-                <Badge variant={routing.enabled ? "default" : "muted"}>
-                  {routing.enabled ? "Включён" : "Выключен"}
-                </Badge>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">Выходов по умолчанию</span>
-                <span className="font-medium">{formatNumber(routing.defaultExits.length)}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">Доступно из них</span>
-                <span className="font-medium">{formatNumber(routing.healthyDefaultExits.length)}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">Uptime 24 ч</span>
-                <span className="font-medium">{formatPercent(uptime)}</span>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 text-muted-foreground">
-                  <Gauge className="size-4" /> Вошёл как
-                </span>
-                <span className="max-w-40 truncate font-medium">{me.data?.email ?? "—"}</span>
-              </div>
-            </CardContent>
-          </Card>
         </div>
+
+        <aside className="space-y-4">
+          <ReminderCard
+            title="Лимит трафика"
+            count={signals.limitWatchClients.length}
+            icon={Hourglass}
+            items={limitItems}
+            loading={signals.loading}
+            emptyText="Все клиенты в пределах лимита"
+            action={
+              <Link
+                to="/clients"
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
+              >
+                Все клиенты
+                <ArrowRight className="size-4" />
+              </Link>
+            }
+          />
+          <ReminderCard
+            title="Неприменённые ревизии"
+            count={signals.unappliedServers.length}
+            icon={RefreshCw}
+            items={unappliedItems}
+            loading={signals.loading}
+            emptyText="Все узлы на последней ревизии"
+            action={
+              <Link
+                to="/servers"
+                search={{ status: "lag" }}
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
+              >
+                Все серверы
+                <ArrowRight className="size-4" />
+              </Link>
+            }
+          />
+          <ReminderCard
+            title="Ошибки узлов"
+            count={signals.failingServers.length}
+            icon={TriangleAlert}
+            items={failingItems}
+            loading={signals.loading}
+            emptyText="Узлы работают штатно"
+            action={
+              <Link
+                to="/servers"
+                search={{ status: "failing" }}
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
+              >
+                Все серверы
+                <ArrowRight className="size-4" />
+              </Link>
+            }
+          />
+          <ReminderCard
+            title="Требует очистки"
+            count={signals.cleanupTunnels.length}
+            icon={Cloud}
+            items={cleanupItems}
+            loading={signals.loading}
+            emptyText="Туннелей, требующих очистки, нет"
+            tone="destructive"
+            action={
+              <Link
+                to="/cloudflare-tunnels"
+                search={{ status: "cleanup_required" }}
+                className="inline-flex items-center gap-1.5 text-[13px] font-medium text-primary hover:underline"
+              >
+                Все туннели
+                <ArrowRight className="size-4" />
+              </Link>
+            }
+          />
+        </aside>
       </div>
     </div>
   );

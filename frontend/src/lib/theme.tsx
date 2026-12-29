@@ -11,6 +11,7 @@ import {
 export type ThemeChoice = "light" | "dark" | "system";
 
 const STORAGE_KEY = "vpn-panel-theme";
+let themeTransitionTimer: number | undefined;
 
 interface ThemeContextValue {
   theme: ThemeChoice;
@@ -28,10 +29,20 @@ function resolveTheme(choice: ThemeChoice): "light" | "dark" {
   return choice;
 }
 
-function applyTheme(choice: ThemeChoice): "light" | "dark" {
+function applyTheme(choice: ThemeChoice, animate = true): "light" | "dark" {
   const resolved = resolveTheme(choice);
-  document.documentElement.classList.toggle("dark", resolved === "dark");
-  document.documentElement.style.colorScheme = resolved;
+  const root = document.documentElement;
+  const changed = root.classList.contains("dark") !== (resolved === "dark");
+  if (animate && changed) {
+    root.classList.add("theme-transition");
+    window.clearTimeout(themeTransitionTimer);
+    themeTransitionTimer = window.setTimeout(
+      () => root.classList.remove("theme-transition"),
+      260,
+    );
+  }
+  root.classList.toggle("dark", resolved === "dark");
+  root.style.colorScheme = resolved;
   return resolved;
 }
 
@@ -42,12 +53,12 @@ export function readStoredTheme(): ThemeChoice {
   } catch {
     // localStorage может быть недоступен
   }
-  return "system";
+  return "dark";
 }
 
 /** Применить тему до первого рендера (вызывается из main.tsx). */
 export function applyInitialTheme(): void {
-  applyTheme(readStoredTheme());
+  applyTheme(readStoredTheme(), false);
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {

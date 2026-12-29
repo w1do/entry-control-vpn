@@ -7,7 +7,6 @@ from app.api.deps import AuthContext, get_auth, require_csrf
 from app.core.crypto import SecretBox
 from app.core.db import get_session
 from app.models.ops import Event
-from app.models.tunnels import CloudflareSettings
 from app.services import cloudflare_tunnels as service
 
 router = APIRouter(prefix="/api/v1/cloudflare-tunnels", tags=["cloudflare-tunnels"])
@@ -27,8 +26,7 @@ async def get_settings(
     auth: AuthContext = Depends(get_auth),
     db: AsyncSession = Depends(get_session),
 ) -> dict:
-    row = await db.get(CloudflareSettings, 1)
-    return service.settings_to_dict(row)
+    return await service.get_settings(db)
 
 
 @router.put("/settings")

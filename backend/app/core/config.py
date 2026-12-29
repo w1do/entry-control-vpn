@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from functools import lru_cache
 from typing import Any
 
@@ -51,6 +52,10 @@ class Settings(BaseSettings):
     login_rate_limit_attempts: int = 5
     login_rate_limit_window_seconds: int = 300
     login_block_seconds: int = 900
+    mcp_rate_limit_requests: int = 120
+    mcp_rate_limit_window_seconds: int = 60
+    mcp_stateless: bool = False
+    cors_origins: list[str] = Field(default_factory=list)
 
     # --- nodes / versions ---
     xray_version: str = "26.11.9"
@@ -93,6 +98,40 @@ class Settings(BaseSettings):
         if not (value.startswith("http://") or value.startswith("https://")):
             raise ValueError("PUBLIC_BASE_URL must start with http:// or https://")
         return value
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return []
+            if stripped.startswith("["):
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("CORS_ORIGINS must be a JSON list or comma-separated origins") from exc
+                if not isinstance(parsed, list):
+                    raise ValueError("CORS_ORIGINS must be a list of origins")
+                return parsed
+            return [part.strip() for part in stripped.split(",") if part.strip()]
+        return value
+
+    @field_validator("cors_origins")
+    @classmethod
+    def _validate_cors_origins(cls, value: list[str]) -> list[str]:
+        origins: list[str] = []
+        for raw in value:
+            origin = str(raw).strip().rstrip("/")
+            if origin == "*":
+                raise ValueError("CORS_ORIGINS must not contain '*'")
+            if not (origin.startswith("http://") or origin.startswith("https://")):
+                raise ValueError("CORS_ORIGINS entries must start with http:// or https://")
+            if origin not in origins:
+                origins.append(origin)
+        return origins
 
     @model_validator(mode="after")
     def _validate_model(self) -> Settings:

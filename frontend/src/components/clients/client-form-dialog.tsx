@@ -141,7 +141,7 @@ export function ClientFormDialog({ open, onOpenChange, client, onSaved }: Client
               </SelectContent>
             </Select>
           </FormField>
-          <div className="flex items-center justify-between rounded-lg border p-3">
+          <div className="flex items-center justify-between rounded-[14px] border border-border bg-card-alt p-3">
             <div>
               <p className="text-sm font-medium">Клиент включён</p>
               <p className="text-xs text-muted-foreground">Отключённый клиент немедленно теряет доступ</p>

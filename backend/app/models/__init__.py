@@ -1,5 +1,6 @@
 from app.models.auth import AuthSession, User
 from app.models.base import Base, utcnow
+from app.models.mcp import McpIdempotency, McpKey
 from app.models.ops import Event, Incident, Job, JobEvent, MetricsBucket
 from app.models.routing import (
     Client,
@@ -30,6 +31,8 @@ __all__ = [
     "Incident",
     "Job",
     "JobEvent",
+    "McpIdempotency",
+    "McpKey",
     "MetricsBucket",
     "RoutingProfile",
     "RoutingRevision",

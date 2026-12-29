@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.api.errors import ApiError
 from app.core.timeutils import utcnow
 from app.models.ops import Job, JobEvent
 
@@ -102,6 +103,39 @@ def event_to_dict(event: JobEvent) -> dict[str, Any]:
         "message": event.message,
         "data": event.data_json,
     }
+
+
+async def list_jobs(
+    db: AsyncSession,
+    *,
+    server_id: int | None = None,
+    limit: int = 50,
+    before_id: int | None = None,
+) -> tuple[list[dict[str, Any]], int | None]:
+    stmt = select(Job).order_by(Job.id.desc())
+    if server_id is not None:
+        stmt = stmt.where(Job.server_id == server_id)
+    if before_id is not None:
+        stmt = stmt.where(Job.id < before_id)
+    rows = list((await db.scalars(stmt.limit(limit + 1))).all())
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    next_before_id = page[-1].id if has_more and page else None
+    return [job_to_dict(job) for job in page], next_before_id
+
+
+async def get_job_detail(db: AsyncSession, job_id: int) -> dict[str, Any]:
+    job = await db.get(Job, job_id)
+    if job is None:
+        raise ApiError("job_not_found", "Задача не найдена", 404)
+    payload = job_to_dict(job)
+    events = (
+        await db.scalars(
+            select(JobEvent).where(JobEvent.job_id == job_id).order_by(JobEvent.seq)
+        )
+    ).all()
+    payload["events"] = [event_to_dict(event) for event in events]
+    return payload
 
 
 async def stream_job_events(

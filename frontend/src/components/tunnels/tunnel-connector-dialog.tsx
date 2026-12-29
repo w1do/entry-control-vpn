@@ -69,7 +69,9 @@ export function TunnelConnectorDialog({ tunnel, open, onOpenChange }: TunnelConn
       <DialogContent className="max-w-2xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Plug className="size-5 text-muted-foreground" />
+            <span className="flex size-9 items-center justify-center rounded-[14px] border border-border bg-card-alt text-muted-foreground">
+              <Plug className="size-4.5" aria-hidden />
+            </span>
             Подключить коннектор
           </DialogTitle>
           <DialogDescription>
@@ -109,7 +111,7 @@ export function TunnelConnectorDialog({ tunnel, open, onOpenChange }: TunnelConn
           </Alert>
         ) : data ? (
           <div className="space-y-4">
-            <div className="space-y-1 rounded-lg border bg-muted/20 px-3 py-2 text-sm">
+            <div className="space-y-1 rounded-[14px] border border-border bg-card-alt p-4 text-sm">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-muted-foreground">Адрес:</span>
                 {tunnel?.url ? (
@@ -144,7 +146,7 @@ export function TunnelConnectorDialog({ tunnel, open, onOpenChange }: TunnelConn
             <div className="space-y-1">
               <p className="text-xs text-muted-foreground">Токен коннектора</p>
               <div className="flex flex-wrap items-center gap-2">
-                <code className="min-w-0 flex-1 break-all rounded-md border bg-muted/40 p-2 text-xs">
+                <code className="min-w-0 flex-1 break-all rounded-[14px] border border-border bg-card-alt p-3 text-xs">
                   {data.token}
                 </code>
                 <CopyButton value={data.token} size="sm" />
@@ -155,7 +157,7 @@ export function TunnelConnectorDialog({ tunnel, open, onOpenChange }: TunnelConn
               value={tab}
               onValueChange={(value) => setTab(value as CloudflareConnectorCommandKind)}
             >
-              <TabsList className="grid w-full grid-cols-5">
+              <TabsList className="flex w-full">
                 {COMMAND_TABS.map((item) => (
                   <TabsTrigger key={item.value} value={item.value}>
                     {item.label}
@@ -165,7 +167,7 @@ export function TunnelConnectorDialog({ tunnel, open, onOpenChange }: TunnelConn
 
               {COMMAND_TABS.map((item) => (
                 <TabsContent key={item.value} value={item.value} className="space-y-2">
-                  <pre className="max-h-52 overflow-auto rounded-md border bg-muted/40 p-2 text-xs whitespace-pre-wrap break-all">
+                  <pre className="max-h-52 overflow-auto rounded-[14px] border border-border bg-card-alt p-3 text-xs whitespace-pre-wrap break-all">
                     {data.commands[item.value]}
                   </pre>
                   <CopyButton value={data.commands[item.value]} label="Копировать команду" />

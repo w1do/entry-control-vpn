@@ -54,6 +54,8 @@ backend/
     models/*.py           # SQLAlchemy 2 (Declarative), UTC
     schemas/*.py          # Pydantic v2 DTO запросов/ответов
     api/*.py              # роутеры /api/v1, /agent/v1, /healthz, /metrics, /sub
+    mcp/                  # MCP-сервер: server, registry, tools/<domain>.py, auth (ключи/scopes),
+                          # keys (CLI), masking, pagination, errors
     services/*.py         # jobs, metrics, healthcheck, links, profiles, provisioning/
     compiler/             # xray-compiler (см. §3)
   tests/
@@ -64,7 +66,8 @@ backend/
 
 Конвенции:
 - Python 3.12+ (локально 3.14), FastAPI, Pydantic v2, SQLAlchemy 2 async + aiosqlite.
-- API версии: админ `/api/v1/...`, агент `/agent/v1/...`, публично только `/healthz` и `POST /api/v1/auth/login`.
+- API версии: админ `/api/v1/...`, агент `/agent/v1/...`, MCP `/mcp` (Streamable HTTP, Bearer
+  MCP-ключ), публично только `/healthz` и `POST /api/v1/auth/login`.
 - Время в БД — UTC ISO-8601. Идентификаторы — int PK.
 - Конфиг Xray генерируется детерминированно (см. §3).
 - Секреты шифруются Fernet и никогда не возвращаются API/логами.
@@ -75,7 +78,9 @@ backend/
 Обязательные: `ADMIN`, `PASSWORD` (bootstrap; при непустой БД не перезаписывается), `SECRET_KEY`, `ENCRYPTION_KEY`.
 Опциональные: `DATABASE_URL` (default `sqlite+aiosqlite:////data/app.db`; для локальной разработки — `sqlite+aiosqlite:///./app.db`),
 `PUBLIC_BASE_URL`, `METRICS_TOKEN`, `SESSION_TTL_SECONDS`=604800, `SESSION_COOKIE_SECURE`=true, `TZ`=UTC,
-`XRAY_VERSION`=26.11.9, `AGENT_VERSION`, `ARTIFACTS_DIR`, `DATA_DIR`=/data, `LOG_LEVEL`.
+`XRAY_VERSION`=26.11.9, `AGENT_VERSION`, `ARTIFACTS_DIR`, `DATA_DIR`=/data, `LOG_LEVEL`,
+`MCP_RATE_LIMIT_REQUESTS`=120, `MCP_RATE_LIMIT_WINDOW_SECONDS`=60, `MCP_STATELESS`=false,
+`CORS_ORIGINS` (origin через запятую или JSON-массив, без `*`).
 
 ### 2.2 Модели БД (минимум)
 
@@ -102,6 +107,8 @@ backend/
 - `metrics_buckets`: id, server_id, client_id nullable, bucket_ts, resolution(`15s|1m|5m|1h`), up_bytes, down_bytes, conns, errors_json.
 - `incidents`: id, severity(`info|warning|critical`), kind, subject, status(`open|ack|resolved`), details_json, created_at, resolved_at.
 - `events`: id, ts, kind, actor, ip, user_agent, payload_json (аудит; без секретов).
+- `mcp_keys`: id, name, key_hash (sha256, unique), scopes JSON, created_at, last_used_at, revoked_at.
+- `mcp_idempotency`: id, key, key_id FK, tool, args_hash, result_json, created_at (unique key_id+key+tool).
 
 ### 2.3 Админ-API (cookie-сессия + CSRF)
 
@@ -135,6 +142,7 @@ backend/
 - `GET /api/v1/jobs/{id}`, `GET /api/v1/jobs/{id}/stream` (SSE: `event: progress|done|error`, id=seq), `GET /api/v1/jobs?server_id=`.
 - `GET /api/v1/incidents`, `POST /api/v1/incidents/{id}/ack`, `POST /api/v1/incidents/{id}/resolve`.
 - `GET /healthz` → `{status:"ok",db:"ok",version}`; `GET /metrics` (Bearer `METRICS_TOKEN`); `GET /sub/{token}` (публичный).
+- `GET /api/v1/mcp-keys` (cookie-админ) → `[{id,name,scopes,created_at,last_used_at,revoked_at}]` — read-only список ключей MCP для карточки в Настройках, без хэшей и секретов.
 
 ### 2.3.1 Cloudflare-туннели (раздел «Туннели»)
 
@@ -279,6 +287,42 @@ job добавляет числовой суффикс — после `done` п�
 - `GET /agent/v1/artifacts/{name}` (agent token) → binary + `X-Checksum-Sha256`.
 - `POST /agent/v1/diagnose` `{report:{...}}`; `POST /agent/v1/uninstall` `{status:"done"}` (до выхода агента).
 - `POST /agent/v1/command-result` `{command_id, status, output}`.
+
+### 2.5 MCP-сервер (Streamable HTTP, Bearer `mcp_<key_id>_<secret>`)
+
+Путь `/mcp` (и `/mcp/`) в том же FastAPI-приложении, официальный Python SDK `mcp==2.4.1`;
+отдельного порта нет. Каждый запрос аутентифицируется ключом MCP (`Authorization: Bearer
+mcp_<key_id>_<secret>`): в БД только sha256 ключа, без ключа/неверный/отозванный — 401.
+Rate limit per key (`MCP_RATE_LIMIT_REQUESTS`/`MCP_RATE_LIMIT_WINDOW_SECONDS`, 429
+`rate_limited`), CORS из `CORS_ORIGINS`, security-заголовки — общий middleware. Выдача, список
+и отзыв ключей — CLI `python -m app.mcp.keys create|list|revoke`; `GET /api/v1/mcp-keys` —
+только список для UI.
+
+- Scopes: `<domain>:read|write|danger` (write покрывает read, danger — write/read); домены:
+  `servers`, `exits`, `groups`, `sites`, `routing`, `clients`, `tunnels`, `cloudflare`,
+  `backup`, `metrics`, `health`, `incidents`, `events`, `jobs`, `settings`, `auth`, а также `*`;
+  по умолчанию ключ получает `*:read`. Инструменты: `tools/list` отдаёт только разрешённые
+  scopes; отказ — `forbidden` без побочных эффектов. `capabilities` — доступное и скрытое с
+  причиной.
+- Контракт: аргументы — Pydantic-схемы с русскими описаниями; результат — объект в
+  `CallToolResult.structuredContent` (+ тот же JSON текстом), ошибка — `{code, message, details}`
+  с кодами `validation_failed`, `not_found`, `confirmation_required`, `forbidden`,
+  `idempotency_conflict`, `internal_error` и доменными кодами сервисов. Опасные действия
+  (scope `danger` и `servers_actions` с `reinstall`) требуют `confirm: true`; создание —
+  `idempotency_key` (повтор с теми же аргументами возвращает сохранённый результат, другие
+  аргументы — `idempotency_conflict`); списки — `limit` (по умолчанию 50, максимум 200) и
+  `cursor` → `next_cursor`.
+- Аудит: изменения — событие `actor="agent:<key_id>"`, `kind="mcp.<tool>"`, payload
+  `{arguments, result_code, result?}` с маскированными секретами; чтение не аудируется.
+  Секреты маскируются в ответах и логах; `cf_tunnels_connector_command` возвращает токен
+  коннектора только в ответе и не пишет результат в аудит.
+- Асинхронность: `servers_create`, `routing_apply`, `servers_actions`, удаление/действия
+  туннелей возвращают `job_id`/`revision_id`; успех job не означает применение на узле —
+  агент опрашивает `jobs_get`/`servers_get`; SSE через MCP не транслируется. Группы, клиенты
+  и `backup_import` публикуют ревизию автоматически; `routing_profile_update`, `sites_*`,
+  `exits_*` требуют `routing_apply`.
+- Каталог всех инструментов (имя, scope, аргументы, что меняет, `confirm`) и подробное
+  описание — [MCP.md](MCP.md). Контракт `/agent/v1` и `/sub/{token}` MCP не дублирует.
 
 ## 3. Compiler (владелец: xray-compiler)
 

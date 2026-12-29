@@ -1,6 +1,7 @@
 import { ApiError } from "./api-error";
 import type {
   AuditEvent,
+  AuthSession,
   BackupInfo,
   BackupSummary,
   Client,
@@ -33,6 +34,7 @@ import type {
   JobCreatedResponse,
   JobEventData,
   LoginResponse,
+  McpKey,
   MetricsOverview,
   PreflightRequest,
   PreflightResult,
@@ -251,6 +253,7 @@ export const api = {
     logout: () => apiRequest<void>("/auth/logout", { method: "POST" }),
     me: () =>
       apiRequest<UserMe>("/auth/me", { skipUnauthorizedHandler: true }),
+    sessions: () => apiRequest<AuthSession[]>("/auth/sessions"),
     changePassword: (currentPassword: string, newPassword: string) =>
       apiRequest<UserMe>("/auth/password", {
         method: "POST",
@@ -330,6 +333,9 @@ export const api = {
     import: (payload: Record<string, unknown>) =>
       apiRequest<BackupSummary>("/backup/import", { method: "POST", body: payload }),
   },
+  mcpKeys: {
+    list: () => apiRequest<McpKey[]>("/mcp-keys"),
+  },
   clients: {
     list: () => apiRequest<Client[]>("/clients"),
     get: (id: number) => apiRequest<Client>(`/clients/${id}`),
@@ -346,15 +352,16 @@ export const api = {
     profile: (id: number, mode: "smart" | "vless") =>
       apiRequest<unknown>(`/clients/${id}/profile`, { query: { mode } }),
     /** URL готового SVG-QR от backend (smart → URL подписки, vless → vless://). */
-    qrUrl: (id: number, mode: "smart" | "vless", serverId?: number) => {
+    qrUrl: (id: number, mode: "smart" | "vless", serverId?: number, variant?: string) => {
       const url = new URL(`${API_PREFIX}/clients/${id}/qr.svg`, window.location.origin);
       url.searchParams.set("mode", mode);
       if (serverId) url.searchParams.set("server_id", String(serverId));
+      if (variant) url.searchParams.set("variant", variant);
       return url.toString();
     },
-    qrSvgText: async (id: number, mode: "smart" | "vless", serverId?: number) => {
+    qrSvgText: async (id: number, mode: "smart" | "vless", serverId?: number, variant?: string) => {
       const response = await apiRaw(`/clients/${id}/qr.svg`, {
-        query: { mode, server_id: serverId },
+        query: { mode, server_id: serverId, variant },
       });
       return response.text();
     },

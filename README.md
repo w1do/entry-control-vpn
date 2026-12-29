@@ -29,6 +29,7 @@ rollback). Узлы автономны: при недоступности пан
 | Клиенты | VLESS-uuid, QR, `vless://`-ссылка, умный профиль (sing-box / Clash Meta) с RU-bypass, подписка `/sub/{token}`, лимиты трафика |
 | Туннели (Cloudflare) | публикация локального порта сервера постоянным HTTPS-адресом `<slug>.<домен>`: установка `cloudflared` по SSH, один сервис и один туннель на сервер, pause/resume/stop, удаление с полной очисткой и повтором при частичном сбое |
 | Наблюдаемость | трафик по узлам/клиентам, соединения, ошибки routing_blocked/protocol_rejected/xray_error, uptime, инциденты, Prometheus `/metrics` |
+| MCP-сервер | Streamable HTTP `/mcp` с ключами и scopes: агент читает состояние и управляет панелью инструментами; опасные действия — с `confirm: true`, создание — с `idempotency_key`, изменения — в аудит; каталог и подключение — [docs/MCP.md](docs/MCP.md) |
 | Единственный админ | bootstrap из `.env`, Argon2id, opaque cookie-сессии, CSRF, rate limit, журнал безопасности |
 
 Раздел «Туннели» требует одного API-токена Cloudflare (Account → Cloudflare Tunnel: Edit,
@@ -43,7 +44,7 @@ HTTPS на GitHub и Cloudflare. Публикуемый сервис получ�
                      │ HTTPS (Traefik, Let's Encrypt)
 ┌────────────────────▼─────────────────────────────────────────────┐
 │ Dokploy: один контейнер app                                      │
-│   FastAPI (/api/v1, /agent/v1, /sub, /healthz, /metrics)        │
+│   FastAPI (/api/v1, /agent/v1, /mcp, /sub, /healthz, /metrics)   │
 │   + собранный React SPA + SQLite на томе /data                   │
 └───────┬───────────────────────────────┬──────────────────────────┘
         │ SSH (провижининг)             │ HTTPS исходящими (агенты)
@@ -74,7 +75,7 @@ HTTPS на GitHub и Cloudflare. Публикуемый сервис получ�
 ## Структура репозитория
 
 ```
-backend/            FastAPI: api/, core/, models/, schemas/, services/, compiler/, alembic/, tests/
+backend/            FastAPI: api/, core/, models/, schemas/, services/, compiler/, mcp/, alembic/, tests/
 frontend/           React SPA: src/routes, src/pages, src/components, src/lib
 agent/              vpn-agent (Go): cmd/vpn-agent, internal/, packaging/
 deploy/             Dockerfile, docker-compose.yml, entrypoint.sh, .env.example, secret-scan.sh, scripts/
@@ -274,6 +275,24 @@ curl -s -b "$J" -H "X-CSRF-Token: $CSRF" -H 'Content-Type: application/json' \
 репозитория. Ошибки API всегда `{"error":{"code","message","details?"}}` — ориентируйтесь на
 `code`, а не на текст.
 
+### 3.1 MCP-доступ
+
+Для агента панель предоставляет MCP-сервер: Streamable HTTP `/mcp` в том же FastAPI-приложении,
+аутентификация — `Authorization: Bearer mcp_<key_id>_<secret>` (без валидного ключа — 401).
+Ключ выдаётся и отзывается только через CLI в окружении панели:
+
+```bash
+cd backend
+python -m app.mcp.keys create --name "agent" --scopes "servers:read,clients:write"   # по умолчанию *:read
+python -m app.mcp.keys list
+python -m app.mcp.keys revoke --id 3
+```
+
+Полный каталог инструментов (scope, аргументы, опасность/`confirm`), контракт ошибок, scopes,
+пагинация и асинхронность описаны в [docs/MCP.md](docs/MCP.md). Каждая новая функция панели
+должна появляться в сервисе, REST и MCP-инструменте; фича готова только с MCP-инструментом,
+pytest-тестом `tools/call` и строкой в `docs/MCP.md`.
+
 ### 4. Как доставляется конфигурация (главное)
 
 1. Любое изменение маршрутизации превращается в **ревизию**: `routing_revisions` + по одному
@@ -342,7 +361,7 @@ catch-all по default-выходам, финальный block (подробн�
    PANEL_PASSWORD=... python3 scripts/verify-client.py --client 2 --speed
    # client   : 2 (Den)
    # variant  : tcp-vision -> 1.2.3.4:443
-   # exit ip  : 45.66.164.33
+   # exit ip  : 193.233.87.246
    # speed    : 2.62 MB/s (21 Mbit/s, 5.0 MB за 1.9s)
    ```
 
@@ -404,6 +423,11 @@ openssl rand -hex 32                                                     # METRI
 `ENCRYPTION_KEY` — единственный ключ, без которого нельзя расшифровать сохранённые
 SSH/REALITY-секреты. Храните его отдельно от резервных копий БД.
 
+Параметры MCP-сервера (`Settings`): `MCP_RATE_LIMIT_REQUESTS` (по умолчанию 120),
+`MCP_RATE_LIMIT_WINDOW_SECONDS` (60), `MCP_STATELESS` (false — сессии Streamable HTTP),
+`CORS_ORIGINS` (origin через запятую или JSON-массив, только `http://`/`https://`, `*`
+запрещён). Подробности — [docs/MCP.md](docs/MCP.md).
+
 ## Тесты и качество
 
 - `backend/tests` — auth/bootstrap, healthz, agent API, компилятор Xray (golden: порядок правил,
@@ -431,6 +455,8 @@ SSH/REALITY-секреты. Храните его отдельно от резе
 - Пароли — Argon2id; сессии — opaque-токены в HttpOnly-cookie `__Host-vpn_session`,
   CSRF-заголовок `X-CSRF-Token` для мутаций; rate limit на login.
 - SSH-креды, REALITY-ключи и agent-токены шифруются Fernet в БД и не отдаются API/логам.
+- MCP-ключи хранятся только как sha256, действуют в пределах scopes и rate limit на ключ;
+  опасные действия требуют `confirm: true`, изменения пишутся в аудит `mcp.<tool>`.
 - Наружу только 80/443 через Traefik; БД и порт 8000 не публикуются, внутренняя сеть
   `internal`; контейнер — non-root, `no-new-privileges`, без Docker socket.
 - Узлы: exit-порт 18443 доступен только IP entry-узлов; агент не открывает входящих портов;
@@ -455,6 +481,7 @@ SSH/REALITY-секреты. Храните его отдельно от резе
 | [docs/MIGRATION.md](docs/MIGRATION.md) | перенос панели через backup/restore |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | компоненты, потоки данных, маршрутизация, БД, безопасность |
 | [docs/RUNBOOK.md](docs/RUNBOOK.md) | деградации, откат релиза, бэкап/восстановление, «узел не удалился», ротация ключей, Cloudflare-туннели |
+| [docs/MCP.md](docs/MCP.md) | MCP-сервер `/mcp`: подключение, выдача/отзыв ключей, scopes, контракт ошибок, каталог инструментов |
 | [docs/INTERFACES.md](docs/INTERFACES.md) | контракт между backend/compiler/agent/frontend/deploy (зона Lead) |
 | [openspec/](openspec/) | proposal, design, capability-спеки, research |
 

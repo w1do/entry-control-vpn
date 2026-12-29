@@ -1,10 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
+  Cloud,
   KeyRound,
   Download,
   Loader2,
+  MonitorSmartphone,
   RefreshCw,
   Save,
   Upload,
@@ -14,6 +18,10 @@ import {
 } from "lucide-react";
 import { useMemo, useState, type ChangeEvent, type FormEvent } from "react";
 import { QueryState } from "@/components/common/query-state";
+import { ListRow } from "@/components/domain/list-row";
+import { PageHeader } from "@/components/domain/page-header";
+import { RevisionStatusBadge, StatusBadge } from "@/components/domain/status-badge";
+import { CloudflareSettingsDialog } from "@/components/tunnels/cloudflare-settings-dialog";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,8 +37,6 @@ import {
 } from "@/components/ui/dialog";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { PageHeader } from "@/components/ui/page-header";
-import { RevisionStatusBadge } from "@/components/ui/status-badge";
 import { Separator } from "@/components/ui/separator";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -45,11 +51,14 @@ import { api, setCsrfToken } from "@/lib/api";
 import { errorMessage } from "@/lib/api-error";
 import type { AuditEvent, RoutingRevision } from "@/lib/api-types";
 import {
+  cloudflareSettingsQuery,
   eventsQuery,
   healthQuery,
+  mcpKeysQuery,
   meQuery,
   queryKeys,
   routingRevisionsQuery,
+  sessionsQuery,
 } from "@/lib/queries";
 import { useToast } from "@/lib/toast";
 import {
@@ -58,6 +67,7 @@ import {
   downloadFile,
   formatDateTime,
   formatDateTimeSeconds,
+  formatRelative,
   jsonPretty,
 } from "@/lib/utils";
 
@@ -109,6 +119,7 @@ function PasswordCard() {
       setConfirm("");
       setError(null);
       void queryClient.invalidateQueries({ queryKey: queryKeys.me });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
     },
     onError: (mutationError) => setError(errorMessage(mutationError)),
   });
@@ -251,6 +262,230 @@ function ServiceCard() {
   );
 }
 
+function SessionsCard() {
+  const sessions = useQuery(sessionsQuery);
+  const items = sessions.data ?? [];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <MonitorSmartphone className="size-4 text-muted-foreground" aria-hidden />
+          Сессии
+        </CardTitle>
+        <CardDescription>
+          Активные входы в панель. Смена пароля завершает все сессии, кроме текущей.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <QueryState
+          isLoading={sessions.isLoading}
+          isError={sessions.isError}
+          error={sessions.error}
+          onRetry={() => void sessions.refetch()}
+          rows={2}
+        >
+          {items.length === 0 ? (
+            <p className="rounded-card border border-dashed border-border bg-card-alt/60 p-5 text-sm text-muted-foreground">
+              Активных сессий нет.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {items.map((session) => (
+                <ListRow
+                  key={session.id}
+                  icon={MonitorSmartphone}
+                  title={session.ip ?? "IP не определён"}
+                  subtitle={session.user_agent ?? "Клиент не указан"}
+                  type={`создана ${formatDateTime(session.created_at)}`}
+                  period={`активна ${formatRelative(session.last_seen_at)}`}
+                  status={
+                    <StatusBadge tone={session.current ? "success" : "muted"}>
+                      {session.current ? "Текущая" : "Активна"}
+                    </StatusBadge>
+                  }
+                />
+              ))}
+            </div>
+          )}
+        </QueryState>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => void sessions.refetch()}
+          disabled={sessions.isFetching}
+        >
+          <RefreshCw className={cn(sessions.isFetching && "animate-spin")} />
+          Обновить список
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+function CloudflareTokenCard() {
+  const settings = useQuery(cloudflareSettingsQuery);
+  const [open, setOpen] = useState(false);
+  const data = settings.data;
+  const configured = Boolean(data?.configured);
+  const tokenLabel = !configured
+    ? "Токен не настроен"
+    : data?.token_valid === false
+      ? "Токен отклонён"
+      : "Подключён";
+  const tokenTone = !configured
+    ? "warning"
+    : data?.token_valid === false
+      ? "destructive"
+      : "success";
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <Cloud className="size-4 text-muted-foreground" aria-hidden />
+          API-токен Cloudflare
+        </CardTitle>
+        <CardDescription>
+          Токен хранится зашифрованным и проверяется через Cloudflare API. Нужен для Cloudflare Tunnel и DNS-записей.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <QueryState
+          isLoading={settings.isLoading}
+          isError={settings.isError}
+          error={settings.error}
+          onRetry={() => void settings.refetch()}
+          rows={1}
+        >
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge tone={tokenTone}>{tokenLabel}</StatusBadge>
+              {data?.api_token_masked ? (
+                <code className="rounded-[14px] border border-border bg-card-alt px-2.5 py-1 font-mono text-xs">
+                  {data.api_token_masked}
+                </code>
+              ) : null}
+              {data?.zone_name ? (
+                <Badge variant="muted" className="font-normal">
+                  {data.zone_name}
+                </Badge>
+              ) : null}
+            </div>
+            {data?.configured && data.last_error ? (
+              <p className="text-xs text-destructive">{data.last_error}</p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {data?.last_checked_at
+                  ? `Проверен ${formatRelative(data.last_checked_at)}`
+                  : "Используется для публикации портов через Cloudflare Tunnel."}
+              </p>
+            )}
+          </div>
+        </QueryState>
+        <div className="flex flex-wrap gap-2">
+          <Button variant={configured ? "outline" : "default"} onClick={() => setOpen(true)}>
+            <KeyRound />
+            {configured ? "Изменить токен" : "Настроить токен"}
+          </Button>
+          <Button asChild variant="outline">
+            <Link to="/cloudflare-tunnels">
+              К туннелям
+              <ArrowRight />
+            </Link>
+          </Button>
+        </div>
+      </CardContent>
+      <CloudflareSettingsDialog open={open} onOpenChange={setOpen} />
+    </Card>
+  );
+}
+
+function McpKeysCard() {
+  const keys = useQuery(mcpKeysQuery);
+  const items = keys.data ?? [];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2">
+          <KeyRound className="size-4 text-muted-foreground" aria-hidden />
+          MCP-ключи
+        </CardTitle>
+        <CardDescription>
+          Ключи для MCP-доступа к панели. Секреты и хэши не возвращаются API. Выдача и отзыв — только через CLI.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <QueryState
+          isLoading={keys.isLoading}
+          isError={keys.isError}
+          error={keys.error}
+          onRetry={() => void keys.refetch()}
+          rows={2}
+        >
+          {items.length === 0 ? (
+            <p className="rounded-card border border-dashed border-border bg-card-alt/60 p-5 text-sm text-muted-foreground">
+              Ключей MCP пока нет.
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {items.map((key) => {
+                const revoked = Boolean(key.revoked_at);
+                const usage = key.revoked_at
+                  ? `отозван ${formatDateTime(key.revoked_at)}`
+                  : key.last_used_at
+                    ? `использован ${formatRelative(key.last_used_at)}`
+                    : "не использовался";
+                return (
+                  <ListRow
+                    key={key.id}
+                    icon={KeyRound}
+                    title={
+                      <>
+                        {key.name}
+                        <span className="ml-2 text-xs font-normal text-muted-foreground">#{key.id}</span>
+                      </>
+                    }
+                    subtitle={
+                      key.scopes.length > 0 ? (
+                        <span className="flex flex-wrap items-center gap-1.5">
+                          {key.scopes.map((scope) => (
+                            <Badge key={scope} variant="muted" className="font-mono font-normal">
+                              {scope}
+                            </Badge>
+                          ))}
+                        </span>
+                      ) : (
+                        "Без scopes"
+                      )
+                    }
+                    type={`создан ${formatDateTime(key.created_at)}`}
+                    period={usage}
+                    status={
+                      <StatusBadge tone={revoked ? "muted" : "success"}>
+                        {revoked ? "Отозван" : "Активен"}
+                      </StatusBadge>
+                    }
+                  />
+                );
+              })}
+            </div>
+          )}
+        </QueryState>
+        <p className="text-xs text-muted-foreground">
+          Выдача и отзыв через CLI:{" "}
+          <code className="rounded-md border border-border bg-card-alt px-1.5 py-0.5 font-mono text-xs">
+            python -m app.mcp.keys create --name &lt;имя&gt; --scopes &lt;scopes&gt;
+          </code>{" "}
+          и{" "}
+          <code className="rounded-md border border-border bg-card-alt px-1.5 py-0.5 font-mono text-xs">
+            python -m app.mcp.keys revoke --id &lt;id&gt;
+          </code>
+          . Секрет ключа показывается только в момент создания.
+        </p>
+      </CardContent>
+    </Card>
+  );
+}
+
 function RevisionDetailDialog({
   revisionId,
   onOpenChange,
@@ -302,14 +537,14 @@ function RevisionDetailDialog({
               {detail.data.config_hashes_json ? (
                 <div>
                   <p className="mb-1 text-xs font-medium text-muted-foreground">SHA-256 конфигов</p>
-                  <pre className="max-h-32 overflow-auto rounded-md border bg-muted/40 p-2 text-xs">
+                  <pre className="max-h-32 overflow-auto rounded-[14px] border border-border bg-card-alt p-2.5 text-xs">
                     {jsonPretty(detail.data.config_hashes_json)}
                   </pre>
                 </div>
               ) : null}
               <div>
                 <p className="mb-1 text-xs font-medium text-muted-foreground">profile_json</p>
-                <pre className="max-h-80 overflow-auto rounded-md border bg-muted/40 p-3 text-xs">
+                <pre className="max-h-80 overflow-auto rounded-[14px] border border-border bg-card-alt p-3 text-xs">
                   {jsonPretty(detail.data.profile_json ?? null)}
                 </pre>
               </div>
@@ -344,7 +579,7 @@ function CompareDialog({ state, onOpenChange }: { state: CompareState | null; on
             Построчный diff профиля маршрутизации: зелёные строки добавлены, красные — удалены.
           </DialogDescription>
         </DialogHeader>
-        <div className="max-h-[60vh] overflow-auto rounded-lg border bg-muted/20">
+        <div className="max-h-[60vh] overflow-auto rounded-card border border-border bg-card-alt">
           <table className="w-full border-collapse font-mono text-xs">
             <tbody>
               {lines.map((line, index) => (
@@ -445,11 +680,11 @@ function RevisionsTab() {
         rows={3}
       >
         {(revisions.data ?? []).length === 0 ? (
-          <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+          <p className="rounded-card border border-dashed border-border bg-card-alt/60 p-6 text-center text-sm text-muted-foreground">
             Ревизий ещё нет — примените профиль на странице «Сайты».
           </p>
         ) : (
-          <div className="overflow-hidden rounded-lg border">
+          <div className="overflow-hidden rounded-card border border-border">
             <Table>
               <TableHeader>
                 <TableRow>
@@ -540,11 +775,11 @@ function AuditTab() {
           rows={3}
         >
           {(events.data ?? []).length === 0 ? (
-            <p className="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">
+            <p className="rounded-card border border-dashed border-border bg-card-alt/60 p-6 text-center text-sm text-muted-foreground">
               Событий пока нет.
             </p>
           ) : (
-            <div className="overflow-hidden rounded-lg border">
+            <div className="overflow-hidden rounded-card border border-border">
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -734,7 +969,7 @@ export function SettingsPage() {
   const me = useQuery(meQuery);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <PageHeader
         title="Настройки"
         description="Администратор, безопасность сессии, ревизии маршрутизации и журнал аудита."
@@ -753,10 +988,14 @@ export function SettingsPage() {
         </Alert>
       ) : null}
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
         <PasswordCard />
+        <SessionsCard />
+        <CloudflareTokenCard />
         <ServiceCard />
       </div>
+
+      <McpKeysCard />
 
       <BackupCard />
 

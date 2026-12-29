@@ -4,6 +4,8 @@ import type { Exit, MetricsOverview, RoutingProfile, Server, SiteRule } from "./
 
 export const queryKeys = {
   me: ["auth", "me"] as const,
+  sessions: ["auth", "sessions"] as const,
+  mcpKeys: ["mcp", "keys"] as const,
   servers: ["servers"] as const,
   server: (id: number) => ["servers", id] as const,
   exits: ["exits"] as const,
@@ -42,6 +44,20 @@ export const meQuery = queryOptions({
     return me;
   },
   staleTime: 60_000,
+  retry: false,
+});
+
+export const sessionsQuery = queryOptions({
+  queryKey: queryKeys.sessions,
+  queryFn: () => api.auth.sessions(),
+  refetchInterval: 60_000,
+  retry: false,
+});
+
+export const mcpKeysQuery = queryOptions({
+  queryKey: queryKeys.mcpKeys,
+  queryFn: () => api.mcpKeys.list(),
+  refetchInterval: 60_000,
   retry: false,
 });
 
